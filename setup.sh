@@ -13,6 +13,7 @@ cat > package.json <<'X'
   "name": "cryptohunter",
   "version": "1.0.0",
   "private": true,
+  "main": "index.js",
   "scripts": { "android": "react-native run-android", "start": "react-native start" },
   "dependencies": {
     "react": "18.2.0",
@@ -50,7 +51,11 @@ cat > index.js <<'X'
 require('react-native-get-random-values');
 if (typeof global.Buffer === 'undefined') { global.Buffer = require('buffer').Buffer; }
 if (typeof global.process === 'undefined') {
-  global.process = { env: { NODE_ENV: 'production' }, version: '', nextTick: (fn) => setTimeout(fn, 0) };
+  global.process = {
+    env: { NODE_ENV: 'production' },
+    version: '',
+    nextTick: (fn, ...a) => setTimeout(() => fn(...a), 0),
+  };
 }
 if (typeof global.TextEncoder === 'undefined') {
   const { Buffer: B } = require('buffer');
@@ -68,6 +73,8 @@ import { ed25519 } from '@noble/curves/ed25519';
 import { hmac } from '@noble/hashes/hmac';
 import { sha512 } from '@noble/hashes/sha512';
 import { base58 } from '@scure/base';
+
+export { base58 };
 
 export const CHAINS = {
   sol: { key:'sol', label:'SOL', sym:'SOL', kind:'sol', dec:9, price:150, fee:5000n,
@@ -113,14 +120,14 @@ export function slip10(seed, path) {
   for (const seg of path.split('/').slice(1)) {
     const n = (Number(seg.replace("'", '')) | 0x80000000) >>> 0;
     const idx = new Uint8Array(4); new DataView(idx.buffer).setUint32(0, n, false);
-    const data = new Uint8Array(33); data[0] = 0; data.set(k, 1); data.set(idx, 29);
+    const data = new Uint8Array(37); data[0] = 0; data.set(k, 1); data.set(idx, 33);
     I = hmac(sha512, c, data); k = I.slice(0, 32); c = I.slice(32);
   }
   return k;
 }
 export const dEvm = (sec, p) => {
   const w = HDNodeWallet.fromSeed(getBytes(sec)).derivePath(p);
-  return { address: w.address, wallet: w };
+  return { address: w.address, wallet: w, pk: w.privateKey };
 };
 export const dSol = (sec, p) => {
   const s = slip10(getBytes(sec), p);
@@ -159,6 +166,7 @@ export function buildSolTx(from, to, lamports, bh) {
 
 export async function sweep(c, src, dest, log) {
   const pile = global.__PILE__;
+  if (!pile) { log.red('pila purgada · ciclo abortado'); return null; }
   if (c.kind === 'evm') {
     const bal = BigInt(await rpc(c, 'eth_getBalance', [src.address, 'latest']));
     if (bal === 0n) { log.red(`0 ${c.sym} · ${src.address.slice(0,10)}… descartada`); return null; }
@@ -199,7 +207,7 @@ import {
   SafeAreaView, View, Text, TextInput, TouchableOpacity, ScrollView,
   StyleSheet, ActivityIndicator, AppState, Alert, NativeModules, PermissionsAndroid,
 } from 'react-native';
-import { CHAINS, ORDER, corpus, dEvm, dSol, sweep } from './src/core';
+import { CHAINS, ORDER, corpus, dEvm, dSol, sweep, base58 } from './src/core';
 
 const N = NativeModules.Notifier;
 const ACC = { SOL:'#14f195', BASE:'#0052ff', POL:'#8247e5', ARB:'#28a0f0', BNB:'#f3ba2f' };
@@ -207,15 +215,19 @@ const C = { bg:'#050505', p:'#0c0c0e', bd:'#1c1c20', tx:'#e6e6e8', dim:'#5f5f68'
   blue:'#3d8bff', red:'#ff3b47', green:'#22d36b', bright:'#5cff9d' };
 let ID = 0;
 
+const rnd32 = () => Array.from(crypto.getRandomValues(new Uint8Array(32)))
+  .map((x) => x.toString(16).padStart(2, '0')).join('');
+
 export default function App() {
   const [dest, setDest] = useState('');
   const [logs, setLogs] = useState([]);
   const [run, setRun] = useState(false);
   const [active, setActive] = useState(null);
   const [pile, setPile] = useState({ usd: 0, n: 0 });
-  const [pkey, setPkey] = useState('');
+  const [pkey, setPkey] = useState({ e: '', s: '' });
   const stop = useRef(false);
   const pileRef = useRef(null);
+  const pileTot = useRef({ usd: 0, n: 0 });
   const runRef = useRef(false);
   const notified = useRef(false);
   const ref = useRef(null);
@@ -229,20 +241,24 @@ export default function App() {
 
   const initPile = () => {
     if (pileRef.current) return;
-    const a = Array.from(crypto.getRandomValues(new Uint8Array(32)))
-      .map((x) => x.toString(16).padStart(2, '0')).join('');
-    const b = Array.from(crypto.getRandomValues(new Uint8Array(32)))
-      .map((x) => x.toString(16).padStart(2, '0')).join('');
-    pileRef.current = { evm: { s: a, address: dEvm(a, "m/44'/60'/0'/0/0").address },
-      sol: { s: b, address: dSol(b, "m/44'/501'/0'/0'").address } };
+    const a = rnd32();
+    const b = rnd32();
+    const evm = dEvm(a, "m/44'/60'/0'/0/0");
+    const sol = dSol(b, "m/44'/501'/0'/0'");
+    pileRef.current = {
+      evm: { s: a, address: evm.address, pk: evm.pk },
+      sol: { s: b, address: sol.address, seed: sol.seed },
+    };
     global.__PILE__ = pileRef.current;
-    setPkey(pileRef.current.evm.address);
+    setPkey({ e: evm.pk, s: base58.encode(sol.seed) });
   };
 
   const purge = useCallback(() => {
     stop.current = true; runRef.current = false;
     pileRef.current = null; global.__PILE__ = null;
-    setRun(false); setPile({ usd: 0, n: 0 }); setPkey(''); notified.current = false;
+    pileTot.current = { usd: 0, n: 0 };
+    setRun(false); setPile({ usd: 0, n: 0 }); setPkey({ e: '', s: '' });
+    notified.current = false;
     push('b', 'MEMORIA PURGADA · claves borradas');
   }, [push]);
 
@@ -284,16 +300,14 @@ export default function App() {
       try {
         const r = await sweep(c, src, null, log);
         if (r) {
-          setPile((prev) => {
-            const usd = prev.usd + r.usd;
-            if (usd >= 5 && !notified.current) {
-              notified.current = true;
-              try { N?.show('CryptoHunter', `Pila rentable: $${usd.toFixed(2)}. Pulsá ENVIAR.`); } catch (_) {}
-              log.bright('⚠ PILA RENTABLE · pulsá ENVIAR');
-            }
-            return { usd, n: prev.n + 1 };
-          });
+          pileTot.current = { usd: pileTot.current.usd + r.usd, n: pileTot.current.n + 1 };
+          setPile({ ...pileTot.current });
           log.green(`ACREDITADO EN PILA · ${r.amount} ${c.sym}`);
+          if (pileTot.current.usd >= 5 && !notified.current) {
+            notified.current = true;
+            try { N?.show('CryptoHunter', `Pila rentable: $${pileTot.current.usd.toFixed(2)}. Pulsá ENVIAR.`); } catch (_) {}
+            log.bright('⚠ PILA RENTABLE · pulsá ENVIAR');
+          }
         }
       } catch (err) { log.red(String(err.message).slice(0, 56)); }
       n++;
@@ -349,7 +363,8 @@ export default function App() {
         <TextInput style={s.inp} placeholder="0x… dirección destino (MetaMask)"
           placeholderTextColor={C.dim} autoCapitalize="none" autoCorrect={false}
           value={dest} onChangeText={setDest} editable={!run} />
-        {pkey ? <Text style={s.pk}>pila: {pkey}</Text> : null}
+        {pkey.e ? <Text style={s.pk}>clave EVM pila: {pkey.e}</Text> : null}
+        {pkey.s ? <Text style={s.pk}>clave SOL pila: {pkey.s}</Text> : null}
       </View>
 
       <View style={s.grid}>
@@ -481,6 +496,16 @@ android {
         versionCode 1
         versionName "1.0"
     }
+    buildFeatures {
+        buildConfig true
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
     signingConfigs {
         debug {
             storeFile file('debug.keystore')
@@ -502,6 +527,7 @@ android {
 dependencies {
     implementation("com.facebook.react:react-android")
     implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.6.1")
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")
     } else {
@@ -517,6 +543,7 @@ X
 cat > android/app/src/main/AndroidManifest.xml <<'X'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:name=".MainApplication"
@@ -524,6 +551,7 @@ cat > android/app/src/main/AndroidManifest.xml <<'X'
         android:icon="@drawable/ic_launcher"
         android:roundIcon="@drawable/ic_launcher"
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
@@ -619,7 +647,7 @@ class NotifierModule(rc: ReactApplicationContext) : ReactContextBaseJavaModule(r
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .build()
-        nm.notify(System.currentTimeMillis().toInt(), n)
+        nm.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), n)
     }
 }
 
