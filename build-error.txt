@@ -1,4 +1,4 @@
-# Error de build · run 29
+# Error de build · run 30
 
 ## Coincidencias
 12:FAILURE: Build failed with an exception.
@@ -9,7 +9,7 @@
 209:Caused by: org.gradle.api.ProjectConfigurationException: A problem occurred configuring project ':app'.
 301:Caused by: org.gradle.internal.event.ListenerNotificationException: Failed to notify project evaluation listener.
 315:Caused by: java.io.FileNotFoundException: /home/runner/work/cryptohunter/cryptohunter/android/node_modules/react-native/ReactAndroid/gradle.properties (No such file or directory)
-340:BUILD FAILED in 29s
+340:BUILD FAILED in 26s
 
 ## Ultimas 150 lineas
 	at org.gradle.launcher.daemon.server.exec.StartBuildOrRespondWithBusy$1.run(StartBuildOrRespondWithBusy.java:52)
@@ -160,5 +160,5 @@ Caused by: java.io.FileNotFoundException: /home/runner/work/cryptohunter/cryptoh
 	... 271 more
 
 
-BUILD FAILED in 29s
+BUILD FAILED in 26s
 5 actionable tasks: 5 executed
