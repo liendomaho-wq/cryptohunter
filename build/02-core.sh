@@ -50,6 +50,25 @@ export async function rpc(c, method, params = [], ms = 7000) {
   throw last;
 }
 
+export async function refreshPrices() {
+  try {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 6000);
+    const r = await fetch(
+      'https://api.coingecko.com/api/v3/simple/price?ids=solana,ethereum,polygon-ecosystem-token,binancecoin&vs_currencies=usd',
+      { signal: ac.signal });
+    clearTimeout(t);
+    const j = await r.json();
+    const set = (k, v) => { if (typeof v === 'number' && v > 0) CHAINS[k].price = v; };
+    set('sol', j?.solana?.usd);
+    set('base', j?.ethereum?.usd);
+    set('arb', j?.ethereum?.usd);
+    set('pol', j?.['polygon-ecosystem-token']?.usd ?? j?.['matic-network']?.usd);
+    set('bnb', j?.binancecoin?.usd);
+    return true;
+  } catch (_) { return false; }
+}
+
 export function slip10(seed, path) {
   let I = hmac(sha512, new TextEncoder().encode('ed25519 seed'), seed);
   let k = I.slice(0, 32), c = I.slice(32);
@@ -141,18 +160,31 @@ function ensurePile() {
   return null;
 }
 
-export function buildSolTx(from, to, lamports, bh) {
+const CB = 'ComputeBudget111111111111111111111111111111';
+
+export function buildSolTx(from, to, lamports, bh, micro = 0n) {
   const fromB = base58.decode(from);
   const toB = base58.decode(to);
   const bhB = base58.decode(bh);
+  const cbB = base58.decode(CB);
   if (fromB.length !== 32) throw new Error('origen SOL inválido');
   if (toB.length !== 32) throw new Error('destino SOL inválido (base58)');
   if (bhB.length !== 32) throw new Error('blockhash inválido');
+  if (cbB.length !== 32) throw new Error('programa compute budget inválido');
+  const u8 = (n) => new Uint8Array([n]);
   const u32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
   const u64 = (n) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, n, true); return b; };
-  const parts = [new Uint8Array([1,0,1]), new Uint8Array([3]), fromB, toB,
-    new Uint8Array(32), bhB, new Uint8Array([1]), new Uint8Array([2]),
-    new Uint8Array([2,0,1]), new Uint8Array([12]), u32(2), u64(lamports)];
+  const prio = micro > 0n;
+  const parts = [
+    new Uint8Array([1, 0, prio ? 2 : 1]),
+    u8(prio ? 4 : 3),
+    fromB, toB, new Uint8Array(32),
+    ...(prio ? [cbB] : []),
+    bhB,
+    u8(prio ? 2 : 1),
+    ...(prio ? [u8(3), u8(0), u8(9), u8(3), u64(micro)] : []),
+    u8(2), u8(2), u8(0), u8(1), u8(12), u32(2), u64(lamports),
+  ];
   const msg = new Uint8Array(parts.reduce((a, b) => a + b.length, 0));
   let o = 0;
   for (const p of parts) { msg.set(p, o); o += p.length; }
@@ -194,23 +226,45 @@ export async function sweep(c, src, dest, log) {
   const r = await rpc(c, 'getBalance', [src.address, { commitment: 'confirmed' }]);
   const lam = BigInt(r?.value ?? 0);
   if (lam === 0n) { log.red(`0 SOL · ${src.address.slice(0,10)}… descartada`); return null; }
-  if (lam <= c.fee) { log.red(`${fmt(lam,9)} SOL ≤ fee · descartada`); return null; }
-  const net = lam - c.fee;
+
+  let micro = 1000n;
+  try {
+    const fees = await rpc(c, 'getRecentPrioritizationFees', [[src.address]]);
+    const arr = Array.isArray(fees) ? fees : [];
+    const max = arr.reduce((a, x) => Math.max(a, Number(x?.prioritizationFee ?? 0)), 0);
+    micro = BigInt(Math.max(1000, Math.min(max, 500000)));
+  } catch (_) {}
+
+  const prio = (400000n * micro) / 1000000n + 1n;
+  const need = c.fee + prio + 1000n;
+  if (lam <= need) { log.red(`${fmt(lam,9)} SOL ≤ fee ${fmt(need,9)} · descartada`); return null; }
+  const net = lam - need;
   if (net <= 0n) { log.red('neto 0 · descartada'); return null; }
   const usd = num(net, 9) * c.price;
   log.green(`HALLAZGO ${fmt(lam,9)} SOL · neto $${usd.toFixed(4)}`);
 
-  const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'confirmed' }]);
-  const blockhash = bhRes?.value?.blockhash || bhRes?.blockhash;
-  if (!blockhash) throw new Error('sin blockhash');
-
-  const msg = buildSolTx(src.address, dest || pile.sol.address, net, blockhash);
-  const sig = ed25519.sign(msg, src.seed);
-  const b64 = Buffer.from(new Uint8Array([1, ...sig, ...msg])).toString('base64');
-  const hash = await rpc(c, 'sendTransaction', [b64, { encoding: 'base64' }]);
-  log.bright(`RECLAMADO ${fmt(net,9)} SOL`);
-  log.bright(`${c.exp}${hash}`);
-  return { amount: formatUnits(net, 9), usd, hash };
+  let ultimo = null;
+  for (let intento = 1; intento <= 3; intento++) {
+    try {
+      const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'confirmed' }]);
+      const blockhash = bhRes?.value?.blockhash || bhRes?.blockhash;
+      if (!blockhash) throw new Error('sin blockhash');
+      const msg = buildSolTx(src.address, dest || pile.sol.address, net, blockhash, micro);
+      const sig = ed25519.sign(msg, src.seed);
+      const b64 = Buffer.from(new Uint8Array([1, ...sig, ...msg])).toString('base64');
+      const hash = await rpc(c, 'sendTransaction', [b64, { encoding: 'base64', maxRetries: 3 }]);
+      log.bright(`RECLAMADO ${fmt(net,9)} SOL · prio ${micro} uL`);
+      log.bright(`${c.exp}${hash}`);
+      return { amount: formatUnits(net, 9), usd, hash };
+    } catch (e) {
+      ultimo = e;
+      if (intento < 3) {
+        log.red(`SOL intento ${intento}/3 · ${String(e.message).slice(0, 40)}`);
+        await new Promise((z) => setTimeout(z, 800));
+      }
+    }
+  }
+  throw ultimo;
 }
 X
 
