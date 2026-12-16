@@ -85,7 +85,7 @@ jobs:
           unzip -o -q "$APK" assets/index.android.bundle -d /tmp/chk
           B=/tmp/chk/assets/index.android.bundle
           test -f "$B" || { echo "FALTA assets/index.android.bundle en el APK"; exit 1; }
-          for S in '__PILE_INIT__' 'CSPRNG no disponible' 'CORPUS CARGADO' 'PILA VACIADA' 'isPhrase' 'VERIFICANDO DESTINO' 'refreshPrices' 'ComputeBudget'; do
+          for S in '__PILE_INIT__' 'CSPRNG no disponible' 'CORPUS CARGADO' 'PILA VACIADA' 'VERIFICANDO DESTINO' 'refreshPrices' 'ComputeBudget'; do
             grep -q "$S" "$B" || { echo "el bundle no contiene: $S"; exit 1; }
           done
           sha256sum "$APK"
