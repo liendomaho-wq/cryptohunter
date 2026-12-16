@@ -64,10 +64,17 @@ export default function App() {
 
   useEffect(() => {
     const s = AppState.addEventListener('change', (st) => {
-      if (st === 'background' && !runRef.current) purge();
+      if (st !== 'background') return;
+      if (runRef.current) return;
+      const t = pileTot.current;
+      if (t.usd > 0 || t.n > 0) {
+        push('b', 'PILA CON FONDOS · claves conservadas');
+        return;
+      }
+      purge();
     });
     return () => s.remove();
-  }, [purge]);
+  }, [purge, push]);
 
   const scan = async (key) => {
     const c = CHAINS[key];
@@ -84,7 +91,7 @@ export default function App() {
       }
     } catch (_) {}
 
-    stop.current = false; runRef.current = true;
+    stop.current = false; runRef.current = true; notified.current = false;
     setRun(true); setActive(key); setLogs([]);
     log.blue(`═══ CRYPTOHUNTER · ${c.label} ═══`);
     log.blue(`destino: ${t}`);
