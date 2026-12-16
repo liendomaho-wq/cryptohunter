@@ -29,6 +29,7 @@ cat > android/app/src/main/AndroidManifest.xml <<'X'
     </application>
 </manifest>
 X
+
 cat > android/app/src/main/java/com/cryptohunter/Main.kt <<'X'
 package com.cryptohunter
 
@@ -117,6 +118,7 @@ class NotifierPackage : ReactPackage {
     override fun createViewManagers(rc: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
 }
 X
+
 cat > android/app/src/main/res/values/res.xml <<'X'
 <resources>
     <string name="app_name">CryptoHunter</string>
@@ -143,7 +145,6 @@ node_modules/
 android/.gradle/
 android/app/build/
 android/build/
-android/app/debug.keystore
 android/gradle/wrapper/gradle-wrapper.jar
 android/local.properties
 X
