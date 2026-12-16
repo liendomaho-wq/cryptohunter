@@ -1,15 +1,15 @@
-# Error de build · run 9
+# Error de build · run 11
 
 ## Coincidencias
-76:> Task :app:compileDebugKotlin FAILED
-85:FAILURE: Build failed with an exception.
-87:* What went wrong:
-88:Execution failed for task ':app:compileDebugKotlin'.
-98:org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compileDebugKotlin'.
-131:Caused by: org.gradle.workers.internal.DefaultWorkerExecutor$WorkExecutionException: A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
-256:Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilation error. See log for more details
-257:	at org.jetbrains.kotlin.gradle.tasks.TasksUtilsKt.throwExceptionIfCompilationFailed(tasksUtils.kt:20)
-290:BUILD FAILED in 34s
+77:> Task :app:compileDebugKotlin FAILED
+86:FAILURE: Build failed with an exception.
+88:* What went wrong:
+89:Execution failed for task ':app:compileDebugKotlin'.
+99:org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:compileDebugKotlin'.
+132:Caused by: org.gradle.workers.internal.DefaultWorkerExecutor$WorkExecutionException: A failure occurred while executing org.jetbrains.kotlin.compilerRunner.GradleCompilerRunnerWithWorkers$GradleKotlinCompilerWorkAction
+257:Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilation error. See log for more details
+258:	at org.jetbrains.kotlin.gradle.tasks.TasksUtilsKt.throwExceptionIfCompilationFailed(tasksUtils.kt:20)
+291:BUILD FAILED in 33s
 
 ## Ultimas 150 lineas
 	at org.gradle.api.internal.tasks.execution.TaskExecution$3.run(TaskExecution.java:255)
@@ -160,5 +160,5 @@ Caused by: org.jetbrains.kotlin.gradle.tasks.CompilationErrorException: Compilat
 	... 2 more
 
 
-BUILD FAILED in 34s
-49 actionable tasks: 49 executed
+BUILD FAILED in 33s
+50 actionable tasks: 50 executed
