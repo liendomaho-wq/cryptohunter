@@ -43,7 +43,11 @@ export async function rpc(c, method, params = [], ms = 7000) {
       const r = await fetch(url, { method:'POST', headers:{ 'content-type':'application/json' },
         body: JSON.stringify({ jsonrpc:'2.0', id:1, method, params }), signal: ac.signal });
       const j = await r.json();
-      if (j.error) throw new Error(j.error.message || 'rpc');
+      if (j.error) {
+        const lg = j.error?.data?.logs;
+        const extra = Array.isArray(lg) && lg.length ? ' :: ' + lg.slice(-4).join(' | ') : '';
+        throw new Error((j.error.message || 'rpc') + extra);
+      }
       return j.result;
     } catch (e) { last = e; } finally { clearTimeout(t); }
   }
@@ -232,7 +236,7 @@ export async function sweep(c, src, dest, log) {
     const fees = await rpc(c, 'getRecentPrioritizationFees', [[src.address]]);
     const arr = Array.isArray(fees) ? fees : [];
     const max = arr.reduce((a, x) => Math.max(a, Number(x?.prioritizationFee ?? 0)), 0);
-    micro = BigInt(Math.max(1000, Math.min(max, 500000)));
+    if (max > 0) micro = BigInt(Math.max(1000, Math.min(max, 500000)));
   } catch (_) {}
 
   const prio = (400000n * micro) / 1000000n + 1n;
@@ -245,23 +249,28 @@ export async function sweep(c, src, dest, log) {
 
   let ultimo = null;
   for (let intento = 1; intento <= 3; intento++) {
+    const feeIx = intento === 1 ? micro : 0n;
+    const sinPreflight = intento === 3;
     try {
-      const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'confirmed' }]);
+      const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
       const blockhash = bhRes?.value?.blockhash || bhRes?.blockhash;
       if (!blockhash) throw new Error('sin blockhash');
-      const msg = buildSolTx(src.address, dest || pile.sol.address, net, blockhash, micro);
+      const msg = buildSolTx(src.address, dest || pile.sol.address, net, blockhash, feeIx);
       const sig = ed25519.sign(msg, src.seed);
       const b64 = Buffer.from(new Uint8Array([1, ...sig, ...msg])).toString('base64');
-      const hash = await rpc(c, 'sendTransaction', [b64, { encoding: 'base64', maxRetries: 3 }]);
-      log.bright(`RECLAMADO ${fmt(net,9)} SOL · prio ${micro} uL`);
+      const hash = await rpc(c, 'sendTransaction', [b64, {
+        encoding: 'base64',
+        skipPreflight: sinPreflight,
+        preflightCommitment: 'confirmed',
+        maxRetries: 3,
+      }]);
+      log.bright(`RECLAMADO ${fmt(net,9)} SOL · intento ${intento}${feeIx > 0n ? ` · prio ${feeIx} uL` : ''}`);
       log.bright(`${c.exp}${hash}`);
       return { amount: formatUnits(net, 9), usd, hash };
     } catch (e) {
       ultimo = e;
-      if (intento < 3) {
-        log.red(`SOL intento ${intento}/3 · ${String(e.message).slice(0, 40)}`);
-        await new Promise((z) => setTimeout(z, 800));
-      }
+      log.red(`SOL intento ${intento}/3${sinPreflight ? ' (sin preflight)' : ''} · ${String(e.message).slice(0, 150)}`);
+      if (intento < 3) await new Promise((z) => setTimeout(z, 800));
     }
   }
   throw ultimo;
