@@ -1,0 +1,3 @@
+# Error de build · run 7
+
+gradle.log no existe: fallo un paso anterior
