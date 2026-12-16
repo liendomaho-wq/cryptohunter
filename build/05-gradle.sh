@@ -45,6 +45,7 @@ distributionUrl=https\://services.gradle.org/distributions/gradle-8.6-bin.zip
 zipStoreBase=GRADLE_USER_HOME
 zipStorePath=wrapper/dists
 X
+
 cat > android/app/build.gradle <<'X'
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
@@ -90,6 +91,14 @@ android {
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
     }
+}
+
+react {
+    root = file("../")
+    reactNativeDir = file("../node_modules/react-native")
+    codegenDir = file("../node_modules/@react-native/codegen")
+    cliFile = file("../node_modules/react-native/cli.js")
+    debuggableVariants = []
 }
 
 dependencies {
