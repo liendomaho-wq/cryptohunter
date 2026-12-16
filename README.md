@@ -1,12 +1,10 @@
-# cryptohunter# CryptoHunter
+# CryptoHunter
 
 Documento maestro del proyecto. Guardalo: contiene la arquitectura completa,
 las decisiones tomadas y el historial de iteraciones.
 
 App Android nativa con estética de terminal para auditar y recuperar saldos en
 redes blockchain, operando 100 % local en el dispositivo.
-
----
 
 ## 1. Qué es
 
@@ -20,34 +18,37 @@ avisa y el usuario pulsa ENVIAR para liquidar a su MetaMask.
 Sin backend. Sin cuentas. Sin base de datos. Sin telemetría.
 
 ## 2. Regla financiera única
-
-```
-si (saldo <= costo_de_gas)  ->  descartar, no gastar nada
-si (saldo >  costo_de_gas)  ->  barrer, gas desde el hallazgo, neto a la pila
-```
-
+si (saldo <= costo_de_gas) -> descartar, no gastar nada
+si (saldo > costo_de_gas) -> barrer, gas desde el hallazgo, neto a la pila
 Ejemplo sobre Base, 10 direcciones con $0,10:
 
-| concepto          | monto    |
-|-------------------|----------|
-| bruto             | $1,000   |
-| gas 10 × $0,002   | −$0,020  |
-| **en la pila**    | **$0,980** |
-| gas de liquidación| −$0,002  |
-| **neto al usuario**| **$0,978** |
-| eficiencia        | 97,8 %   |
+| concepto | monto |
+| --- | --- |
+| bruto | $1,000 |
+| gas 10 × $0,002 | −$0,020 |
+| **en la pila** | **$0,980** |
+| gas de liquidación | −$0,002 |
+| **neto al usuario** | **$0,978** |
+| eficiencia | 97,8 % |
 
 Inversión inicial del usuario: cero.
 
+Umbral de notificación: **$5 acumulados en la pila**. Es un valor fijo en
+`App.js`, no configurable desde la interfaz.
+
+Los precios usados para calcular el `$` están fijos en `src/core.js`
+(SOL 150, ETH 3000, POL 0,4, BNB 600). **No son cotización en vivo**: el
+contador es una estimación de orden de magnitud, no un saldo contable.
+
 ## 3. Redes
 
-| red      | id     | gas aprox | por qué |
-|----------|--------|-----------|---------|
-| Solana   | —      | $0,0005   | el más barato, máxima tasa de éxito |
-| Base     | 8453   | $0,002    | L2 barata, ETH |
-| Polygon  | 137    | $0,005    | POL nativo |
-| Arbitrum | 42161  | $0,010    | L2, ETH |
-| BNB Chain| 56     | $0,030    | BNB nativo |
+| red | id | gas aprox | por qué |
+| --- | --- | --- | --- |
+| Solana | — | $0,0005 | el más barato, máxima tasa de éxito |
+| Base | 8453 | $0,002 | L2 barata, ETH |
+| Polygon | 137 | $0,005 | POL nativo |
+| Arbitrum | 42161 | $0,010 | L2, ETH |
+| BNB Chain | 56 | $0,030 | BNB nativo |
 
 Descartado a propósito: Ethereum L1 (gas prohibitivo), ETC/ETHW/Zephyr (bajo
 impacto), minería CPU/GPU, bots de Telegram, gas tanks externos, cron en la nube.
@@ -57,8 +58,11 @@ impacto), minería CPU/GPU, bots de Telegram, gas tanks externos, cron en la nub
 - Claves derivadas y firmadas **en el teléfono**. Ninguna sale del dispositivo.
 - Los RPC solo ven transacciones ya firmadas.
 - Estado en RAM (`useState` / `useRef`). Sin `AsyncStorage`, sin archivos.
-- Botón **PURGAR** y purga automática al pasar a segundo plano (si no hay
-  escaneo activo): se anulan las referencias y se descartan las claves.
+- Botón **PURGAR** y purga automática al pasar a segundo plano: se anulan las
+  referencias y se descartan las claves.
+- La purga automática **respeta los fondos**: si la pila tiene saldo, las claves
+  se conservan y solo se purga cuando la pila está vacía. Mientras haya un
+  escaneo en curso tampoco purga.
 - Rotación de endpoint RPC en cada llamada para no concentrar el rastro en un
   proveedor.
 - Para anonimato de red real: Orbot en modo VPN antes de abrir la app.
@@ -66,13 +70,9 @@ impacto), minería CPU/GPU, bots de Telegram, gas tanks externos, cron en la nub
   dentro, esa es tu única recuperación.
 
 ## 5. Arquitectura
-
-```
-App.js              UI, estado, ciclo de vida, purga
-src/core.js         redes, RPC rotado, derivación, corpus, motor de barrido
-android/.../NotifierModule.kt   notificación nativa
-```
-
+App.js UI, estado, ciclo de vida, purga
+src/core.js redes, RPC rotado, derivación, corpus, motor de barrido
+android/.../NotifierModule.kt notificación nativa
 Dependencias criptográficas: `ethers` (secp256k1, firma EVM), `@noble/curves`
 (ed25519, firma Solana), `@noble/hashes` (SLIP-0010), `@scure/base` (base58).
 Sin `@solana/web3.js` ni `bitcoinjs`: el RPC es JSON-RPC crudo y la transacción
@@ -96,42 +96,26 @@ falta PC ni Android Studio.
 1. Repo público en GitHub.
 2. `setup.sh` genera los 27 archivos.
 3. `fix.sh` aplica parches de compatibilidad.
-4. Gradle 8.6 compila el APK.
+4. Gradle 8.6 compila **`assembleRelease`**.
 5. El APK queda en **Releases**.
 
-Detalle importante: el `debug.keystore` lo genera `keytool` en el propio runner,
-así que el APK sale firmado y es instalable.
+### Debug vs release (el error más común)
 
-## 8. Uso
+Un APK de **debug** no contiene `index.android.bundle`: al instalarlo sin Metro
+corriendo aparece la pantalla roja *"Unable to load script. Make sure you're
+either running Metro… or that your bundle is packaged correctly for release."*
 
-1. Instalar el APK (permitir orígenes desconocidos).
-2. Pegar la dirección de retiro en el campo superior.
-3. Tocar una red. La consola arranca sola.
-4. Azul = sistema y direcciones. Rojo = descartada sin saldo. Verde = hallazgo
-   que supera el gas. Verde brillante = reclamo hecho, con hash y explorer.
-5. Al pasar el umbral llega la notificación. Pulsar ENVIAR.
-6. PURGAR al terminar.
+Por eso el workflow compila `assembleRelease`, y además verifica con `unzip -l`
+que `assets/index.android.bundle` esté dentro del APK antes de publicarlo. Si la
+verificación falla, el build se corta y no se publica nada.
 
-## 9. Historial de iteraciones
+El bloque `react { }` de `android/app/build.gradle` fija
+`debuggableVariants = []`, así que el bundling corre en todas las variantes y no
+solo en release. `fix.sh` aborta si ese bloque desaparece.
 
-- **v1** — primer diseño React Native con BTC y Ethereum L1 incluidos.
-- **v2** — recorte a cinco redes baratas, corpus embebido, la pila, regla
-  estricta saldo > gas, notificaciones nativas.
-- **Demo HTML** — prototipo navegable para validar el núcleo sin compilar.
-- **Expo Go** — variante de prueba en teléfono con `expo-notifications`.
-- **v3 (actual)** — build por GitHub Actions con Gradle fijado y parches.
+Para compilar a mano:
 
-## 10. Errores ya resueltos
-
-| síntoma | causa | solución |
-|---------|-------|----------|
-| workflow no arranca | archivo en `github/workflows` sin punto | mover a `.github/workflows` |
-| `foojay-resolver-convention not found` | Gradle del runner más nuevo que RN 0.74 | instalar Gradle 8.6 fijo |
-| `native_modules.gradle` no existe | falta `cli-platform-android` | agregar a devDependencies (`fix.sh`) |
-
-## 11. Pendientes
-
-- `sweepFromPile` está implementado vía `sweep(c, src, dest, log)`.
-- Tokens ERC-20 / SPL además del nativo.
-- Exportar el mnemónico de la pila antes de purgar.
-- Build release con keystore propio en lugar de debug.
+```bash
+npx react-native bundle --platform android --dev false \
+  --entry-file index.js --bundle-output android/app/src/main/assets/index.android.bundle
+cd android && ./gradlew assembleRelease
