@@ -27,19 +27,19 @@ jobs:
       - name: Generar proyecto
         run: bash setup.sh
 
+      - name: Aplicar parches
+        run: bash fix.sh
+
       - name: Instalar dependencias
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Preparar gradle
-        run: |
-          cd android
-          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            gradle wrapper --gradle-version 8.6
-          fi
-          chmod +x gradlew
+      - name: Instalar Gradle 8.6
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.6'
 
       - name: Compilar
-        run: cd android && ./gradlew assembleDebug --no-daemon
+        run: cd android && gradle assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
