@@ -19,9 +19,7 @@ const EVM_RE = /^0x[0-9a-fA-F]{40}$/;
 const SOL_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 const rnd32 = () => {
-  if (!global.crypto || !global.crypto.getRandomValues) {
-    throw new Error('CSPRNG no disponible');
-  }
+  if (!global.crypto || !global.crypto.getRandomValues) throw new Error('CSPRNG no disponible');
   return Array.from(global.crypto.getRandomValues(new Uint8Array(32)))
     .map((x) => x.toString(16).padStart(2, '0')).join('');
 };
@@ -47,7 +45,6 @@ export default function App() {
   const log = { info:(m)=>push('i',m), blue:(m)=>push('i',m), red:(m)=>push('r',m),
     green:(m)=>push('g',m), bright:(m)=>push('b',m) };
 
-  // Devuelve SIEMPRE la pila viva; la crea si no existe.
   const initPile = useCallback(() => {
     if (pileRef.current) return pileRef.current;
     const a = rnd32();
@@ -73,15 +70,22 @@ export default function App() {
     push('b', 'MEMORIA PURGADA · claves borradas');
   }, [push]);
 
+  const purgeAsk = () => {
+    if (runRef.current) return Alert.alert('Ciclo en curso', 'Pulsá STOP y esperá a que termine la dirección actual.');
+    const t = pileTot.current;
+    if (t.usd <= 0 && t.n <= 0) return purge();
+    Alert.alert('Pila con fondos',
+      `Hay $${t.usd.toFixed(4)} en la pila. Si purgás, la clave se pierde.\n¿Anotaste la clave que figura abajo?`,
+      [{ text: 'Cancelar', style: 'cancel' },
+       { text: 'Purgar igual', style: 'destructive', onPress: purge }]);
+  };
+
   useEffect(() => {
     const sub = AppState.addEventListener('change', (st) => {
       if (st !== 'background') return;
-      if (runRef.current) return;                 // hay ciclo en curso
+      if (runRef.current) return;
       const t = pileTot.current;
-      if (t.usd > 0 || t.n > 0) {                 // hay fondos: no tocar
-        push('b', 'PILA CON FONDOS · claves conservadas');
-        return;
-      }
+      if (t.usd > 0 || t.n > 0) { push('b', 'PILA CON FONDOS · claves conservadas'); return; }
       purge();
     });
     return () => sub.remove();
@@ -97,8 +101,6 @@ export default function App() {
     if (c.kind === 'sol' && !SOL_RE.test(t))
       return Alert.alert('Destino inválido', 'Solana necesita una dirección base58 de Phantom, no 0x.');
 
-    // runRef ANTES de initPile y del permiso: si el diálogo manda la app
-    // a segundo plano, la purga ya no puede borrar la pila.
     stop.current = false; runRef.current = true; notified.current = false;
     setRun(true); setActive(key); setLogs([]);
 
@@ -125,10 +127,8 @@ export default function App() {
       if (stop.current) break;
       let src;
       try { src = c.kind === 'evm' ? dEvm(e.s, e.p) : dSol(e.s, e.p); }
-      catch (err) {
-        log.red(`derivación ${e.p} · ${String(err.message).slice(0, 40)}`);
-        n++; continue;
-      }
+      catch (err) { log.red(`derivación ${e.p} · ${String(err.message).slice(0, 40)}`); n++; continue; }
+
       log.blue(`→ ${src.address} · ${e.p}`);
       try {
         const r = await sweep(c, src, null, log);
@@ -145,7 +145,7 @@ export default function App() {
         }
       } catch (err) { log.red(String(err.message).slice(0, 56)); }
       n++;
-      if (n % 8 === 0) await new Promise((r) => setTimeout(r, 0));  // respira la UI
+      if (n % 8 === 0) await new Promise((r) => setTimeout(r, 0));
     }
 
     log.blue(`${stop.current ? 'HILO CANCELADO' : 'CICLO COMPLETO'} · ${n} auditadas · ${hits} hallazgo(s)`);
@@ -153,44 +153,60 @@ export default function App() {
     try { N?.show('CryptoHunter', `Ciclo finalizado · ${hits} hallazgo(s).`); } catch (_) {}
   };
 
+  // No limpia runRef: el loop lo hace al salir, así la purga no pisa una tx en vuelo.
   const halt = () => {
-    stop.current = true; runRef.current = false; setRun(false); setActive(null);
-    log.red('STOP · hilos cancelados');
+    if (!runRef.current) return;
+    stop.current = true;
+    log.red('STOP · cortando al terminar la dirección actual');
   };
 
-  const send = async () => {
-    if (runRef.current) return;
-    if (!pileRef.current) return Alert.alert('Pila vacía', 'Escaneá una red primero.');
-
-    const t = dest.trim();
-    const evmOk = EVM_RE.test(t);
-    const solOk = SOL_RE.test(t);
-    if (!evmOk && !solOk) return Alert.alert('Falta destino', 'Pegá tu dirección de retiro (0x… o base58).');
-    if (!evmOk) return Alert.alert('Destino EVM inválido', 'La liquidación EVM necesita una dirección 0x… de MetaMask.');
-
-    stop.current = true; runRef.current = true; notified.current = false;
+  const doSend = async (t, evmOk, solOk) => {
+    stop.current = false; runRef.current = true; notified.current = false;
     setRun(true); setLogs([]);
     log.blue('═══ LIQUIDANDO PILA → DESTINO ═══');
+    log.blue(`destino: ${t}`);
 
+    let errs = 0;
     for (const k of ORDER) {
       const c = CHAINS[k];
-      if (c.kind === 'sol' && !solOk) { log.red(`${c.label}: destino base58 ausente · omitida`); continue; }
+      if (c.kind === 'sol' && !solOk) { log.red(`${c.label}: falta destino base58 · omitida`); continue; }
       if (c.kind === 'evm' && !evmOk) continue;
       let src;
       try {
         src = c.kind === 'evm'
           ? dEvm(pileRef.current.evm.s, "m/44'/60'/0'/0/0")
           : dSol(pileRef.current.sol.s, "m/44'/501'/0'/0'");
-      } catch (err) { log.red(`${c.label}: ${String(err.message).slice(0, 40)}`); continue; }
+      } catch (err) { log.red(`${c.label}: ${String(err.message).slice(0, 40)}`); errs++; continue; }
       try {
         const r = await sweep(c, src, t, log);
         if (r) log.bright(`RETIRADO ${r.amount} ${c.sym}`);
-      } catch (e) { log.red(`${c.sym}: ${String(e.message).slice(0, 50)}`); }
+      } catch (e) { errs++; log.red(`${c.sym}: ${String(e.message).slice(0, 50)}`); }
+    }
+
+    if (errs === 0) {
+      pileTot.current = { usd: 0, n: 0 };
+      setPile({ usd: 0, n: 0 });
+      log.green('PILA VACIADA · contador en cero');
+    } else {
+      log.red(`${errs} red(es) con error · la pila conserva su contador`);
     }
 
     runRef.current = false; setRun(false);
     try { N?.show('CryptoHunter', 'Liquidación terminada.'); } catch (_) {}
     log.blue('═══ FIN ═══');
+  };
+
+  const send = () => {
+    if (runRef.current) return;
+    if (!pileRef.current) return Alert.alert('Pila vacía', 'Escaneá una red primero.');
+    const t = dest.trim();
+    const evmOk = EVM_RE.test(t);
+    const solOk = SOL_RE.test(t);
+    if (!evmOk && !solOk) return Alert.alert('Falta destino', 'Pegá tu dirección de retiro (0x… o base58).');
+    Alert.alert('Liquidar pila',
+      `Destino:\n${t}\n\nEstimado: $${pileTot.current.usd.toFixed(4)} · ${pileTot.current.n} reclamo(s)\n\nVerificá la dirección carácter por carácter.`,
+      [{ text: 'Cancelar', style: 'cancel' },
+       { text: 'ENVIAR', onPress: () => doSend(t, evmOk, solOk) }]);
   };
 X
 
