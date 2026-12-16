@@ -33,13 +33,41 @@ jobs:
       - name: Instalar dependencias
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Regenerar android oficial
+        run: bash setup2.sh
+
       - name: Instalar Gradle 8.6
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.6'
 
       - name: Compilar
-        run: cd android && gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          cd android
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle.log
+
+      - name: Publicar log de error
+        if: failure()
+        run: |
+          {
+            echo "# Error de build · run ${{ github.run_number }}"
+            echo
+            if [ -f gradle.log ]; then
+              echo "## Coincidencias"
+              grep -n -i -E "what went wrong|error:|failed|Caused by|Execution failed" gradle.log | head -60 || true
+              echo
+              echo "## Ultimas 150 lineas"
+              tail -150 gradle.log
+            else
+              echo "gradle.log no existe: fallo un paso anterior"
+            fi
+          } > build-error.txt
+          git config user.name "ci"
+          git config user.email "ci@localhost"
+          git add build-error.txt
+          git commit -m "ci: error build ${{ github.run_number }} [skip ci]" || true
+          git push || true
 
       - uses: actions/upload-artifact@v4
         with:
