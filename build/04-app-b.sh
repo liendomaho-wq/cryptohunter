@@ -8,7 +8,7 @@ cat >> App.js <<'X'
       <View style={s.hd}>
         <View>
           <Text style={s.brand}>CRYPTO<Text style={{ color: C.blue }}>HUNTER</Text></Text>
-          <Text style={s.sub}>{run ? 'AUDITANDO…' : 'EN ESPERA'}</Text>
+          <Text style={s.sub}>{run ? (prog ? `AUDITANDO ${prog}` : 'AUDITANDO…') : 'EN ESPERA'}</Text>
         </View>
         <View style={{ alignItems: 'flex-end' }}>
           <Text style={s.lb}>PILA</Text>
@@ -21,8 +21,11 @@ cat >> App.js <<'X'
         <TextInput style={s.inp} placeholder="0x… dirección destino (MetaMask)"
           placeholderTextColor={C.dim} autoCapitalize="none" autoCorrect={false}
           value={dest} onChangeText={setDest} editable={!run} />
-        {pkey.e ? <Text style={s.pk}>clave EVM pila: {pkey.e}</Text> : null}
-        {pkey.s ? <Text style={s.pk}>clave SOL pila: {pkey.s}</Text> : null}
+        <TouchableOpacity onPress={verify} disabled={run} style={s.vf}>
+          <Text style={s.vfT}>VERIFICAR DESTINO EN LAS 5 REDES</Text>
+        </TouchableOpacity>
+        {pkey.e ? <Text style={s.pk} selectable>clave EVM pila: {pkey.e}</Text> : null}
+        {pkey.s ? <Text style={s.pk} selectable>clave SOL pila: {pkey.s}</Text> : null}
       </View>
 
       <View style={s.grid}>
@@ -39,11 +42,12 @@ cat >> App.js <<'X'
       {run ? <ActivityIndicator color={C.blue} style={{ marginVertical: 6 }} /> : null}
 
       <ScrollView ref={ref} style={s.con} contentContainerStyle={{ paddingBottom: 20 }}
+        keyboardShouldPersistTaps="handled"
         onContentSizeChange={() => ref.current?.scrollToEnd({ animated: false })}>
         {logs.map((l) => (
           <View key={l.id} style={{ flexDirection: 'row', marginBottom: 2 }}>
             <Text style={s.ts}>{l.ts}</Text>
-            <Text style={[s.msg, { color: l.k === 'i' ? C.blue : l.k === 'r' ? C.red :
+            <Text selectable style={[s.msg, { color: l.k === 'i' ? C.blue : l.k === 'r' ? C.red :
               l.k === 'g' ? C.green : C.bright }]}>{l.m}</Text>
           </View>
         ))}
@@ -56,7 +60,7 @@ cat >> App.js <<'X'
         <TouchableOpacity style={[s.btn, { backgroundColor: C.red }]} onPress={halt}>
           <Text style={s.btnT}>STOP</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={[s.btn, { backgroundColor: '#2a2a30' }]} onPress={purge}>
+        <TouchableOpacity style={[s.btn, { backgroundColor: '#2a2a30' }]} onPress={purgeAsk}>
           <Text style={[s.btnT, { color: C.tx }]}>PURGAR</Text>
         </TouchableOpacity>
       </View>
@@ -75,6 +79,9 @@ const s = StyleSheet.create({
   cn: { color: C.dim, fontSize: 9 },
   inp: { backgroundColor: '#000', borderWidth: 1, borderColor: C.bd, borderRadius: 8,
     color: C.tx, padding: 10, fontSize: 11, fontFamily: 'monospace' },
+  vf: { marginTop: 6, borderWidth: 1, borderColor: C.bd, borderRadius: 6, paddingVertical: 7,
+    alignItems: 'center', backgroundColor: C.p },
+  vfT: { color: C.blue, fontSize: 9, letterSpacing: 1, fontWeight: '700' },
   pk: { color: '#3a3a42', fontSize: 9, marginTop: 6, fontFamily: 'monospace' },
   grid: { flexDirection: 'row', gap: 6, paddingHorizontal: 12 },
   coin: { flex: 1, alignItems: 'center', paddingVertical: 8, borderWidth: 1,
