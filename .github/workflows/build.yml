@@ -33,9 +33,6 @@ jobs:
       - name: Instalar dependencias
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Regenerar android oficial
-        run: bash setup2.sh
-
       - name: Instalar Gradle 8.6
         uses: gradle/actions/setup-gradle@v4
         with:
