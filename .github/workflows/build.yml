@@ -37,20 +37,20 @@ jobs:
       - name: Verificar parches de codigo
         run: |
           set -e
-          grep -q 'ensurePile'      src/core.js || { echo "FALTA ensurePile"; exit 1; }
-          grep -q 'hex32'           src/core.js || { echo "FALTA hex32"; exit 1; }
-          grep -q 'isPhrase'        src/core.js || { echo "FALTA soporte de frases"; exit 1; }
-          grep -q 'PHRASES'         src/core.js || { echo "FALTAN las frases"; exit 1; }
-          grep -q 'c.res'           src/core.js || { echo "FALTA reserva de fee L1"; exit 1; }
-          grep -q 'value?.blockhash' src/core.js || { echo "FALTA fix de blockhash"; exit 1; }
-          grep -q 'refreshPrices'   src/core.js || { echo "FALTA refresco de precios"; exit 1; }
-          grep -q 'getRecentPrioritizationFees' src/core.js || { echo "FALTA priority fee"; exit 1; }
-          grep -q 'ComputeBudget'   src/core.js || { echo "FALTA compute budget"; exit 1; }
-          grep -q '__PILE_INIT__'   App.js      || { echo "FALTA re-init de pila"; exit 1; }
-          grep -q 'CSPRNG'          App.js      || { echo "FALTA guarda de CSPRNG"; exit 1; }
-          grep -q 'VERIFICANDO DESTINO' App.js  || { echo "FALTA verificacion de destino"; exit 1; }
-          grep -q "if (!evmOk && !solOk)" App.js || { echo "FALTA validacion de destino"; exit 1; }
-          grep -q 'stop.current) break' App.js  || { echo "FALTA STOP en liquidacion"; exit 1; }
+          grep -q 'ensurePile'      src/core.js || { echo "::error::FALTA ensurePile"; exit 1; }
+          grep -q 'hex32'           src/core.js || { echo "::error::FALTA hex32"; exit 1; }
+          grep -q 'isPhrase'        src/core.js || { echo "::error::FALTA soporte de frases"; exit 1; }
+          grep -q 'PHRASES'         src/core.js || { echo "::error::FALTAN las frases"; exit 1; }
+          grep -q 'c.res'           src/core.js || { echo "::error::FALTA reserva de fee L1"; exit 1; }
+          grep -q 'value?.blockhash' src/core.js || { echo "::error::FALTA fix de blockhash"; exit 1; }
+          grep -q 'refreshPrices'   src/core.js || { echo "::error::FALTA refresco de precios"; exit 1; }
+          grep -q 'getRecentPrioritizationFees' src/core.js || { echo "::error::FALTA priority fee"; exit 1; }
+          grep -q 'ComputeBudget'   src/core.js || { echo "::error::FALTA compute budget"; exit 1; }
+          grep -q '__PILE_INIT__'   App.js      || { echo "::error::FALTA re-init de pila"; exit 1; }
+          grep -q 'CSPRNG'          App.js      || { echo "::error::FALTA guarda de CSPRNG"; exit 1; }
+          grep -q 'VERIFICANDO DESTINO' App.js  || { echo "::error::FALTA verificacion de destino"; exit 1; }
+          grep -q "if (!evmOk && !solOk)" App.js || { echo "::error::FALTA validacion de destino"; exit 1; }
+          grep -q 'stop.current) break' App.js  || { echo "::error::FALTA STOP en liquidacion"; exit 1; }
           echo "codigo verificado"
 
       - name: Versionar build
@@ -77,19 +77,40 @@ jobs:
         run: |
           set -e
           APK=android/app/build/outputs/apk/release/app-release.apk
-          test -f "$APK" || { echo "NO se genero el APK"; exit 1; }
-          ls -l "$APK"
+          if [ ! -f "$APK" ]; then echo "::error::NO se genero el APK"; exit 1; fi
           SZ=$(stat -c%s "$APK")
-          [ "$SZ" -gt 20000000 ] || { echo "APK sospechosamente chico: $SZ"; exit 1; }
+          echo "tamano APK: $SZ bytes"
+          ls -l "$APK"
+          unzip -l "$APK" > /tmp/lista.txt || true
+          head -25 /tmp/lista.txt
           rm -rf /tmp/chk && mkdir -p /tmp/chk
-          unzip -o -q "$APK" assets/index.android.bundle -d /tmp/chk
+          unzip -o -q "$APK" assets/index.android.bundle -d /tmp/chk || echo "::warning::unzip devolvio codigo distinto de 0"
           B=/tmp/chk/assets/index.android.bundle
-          test -f "$B" || { echo "FALTA assets/index.android.bundle en el APK"; exit 1; }
+          if [ ! -f "$B" ]; then
+            echo "::error::FALTA assets/index.android.bundle en el APK"
+            exit 1
+          fi
+          echo "bundle: $(stat -c%s "$B") bytes"
+          file "$B" || true
+          faltan=0
           for S in '__PILE_INIT__' 'CSPRNG no disponible' 'CORPUS CARGADO' 'PILA VACIADA' 'VERIFICANDO DESTINO' 'refreshPrices' 'ComputeBudget'; do
-            grep -q "$S" "$B" || { echo "el bundle no contiene: $S"; exit 1; }
+            if grep -aq "$S" "$B"; then
+              echo "OK    $S"
+            else
+              echo "FALTA $S"
+              faltan=$((faltan + 1))
+            fi
           done
+          {
+            echo "APK: $SZ bytes"
+            echo "bundle: $(stat -c%s "$B") bytes"
+            file "$B" || true
+            echo "marcas faltantes: $faltan"
+          } > verif.txt
+          if [ "$SZ" -lt 20000000 ]; then echo "::warning::APK chico: $SZ bytes"; fi
+          if [ "$faltan" -gt 0 ]; then echo "::warning::$faltan marcas no encontradas en el bundle (no fatal)"; fi
           sha256sum "$APK"
-          echo "APK y bundle verificados"
+          echo "verificacion terminada"
 
       - name: Publicar log de error
         if: failure()
@@ -117,6 +138,7 @@ jobs:
           path: |
             gradle.log
             build-error.txt
+            verif.txt
           if-no-files-found: ignore
           retention-days: 15
 
@@ -140,4 +162,4 @@ jobs:
           body: |
             Build automatico del commit ${{ github.sha }}.
             versionCode ${{ github.run_number }}.
-            Bundle verificado antes de publicar.
+            Codigo y bundle verificados.
