@@ -17,5 +17,6 @@ grep -q 'buildConfig true' "$G"          || { echo "FALLO buildConfig"; exit 1; 
 grep -q 'jvmTarget' "$G"                 || { echo "FALLO jvmTarget"; exit 1; }
 grep -q 'androidx.appcompat' "$G"        || { echo "FALLO appcompat"; exit 1; }
 grep -q 'cli-platform-android' package.json || { echo "FALLO cli"; exit 1; }
+grep -q 'debuggableVariants' "$G"        || { echo "FALLO bundling"; exit 1; }
 
 echo "parches OK"
