@@ -94,10 +94,6 @@ android {
 }
 
 react {
-    root = file("../")
-    reactNativeDir = file("../node_modules/react-native")
-    codegenDir = file("../node_modules/@react-native/codegen")
-    cliFile = file("../node_modules/react-native/cli.js")
     debuggableVariants = []
 }
 
