@@ -7,7 +7,7 @@ import {
   SafeAreaView, View, Text, TextInput, TouchableOpacity, ScrollView,
   StyleSheet, ActivityIndicator, AppState, Alert, NativeModules, PermissionsAndroid, Platform,
 } from 'react-native';
-import { CHAINS, ORDER, corpus, dEvm, dSol, sweep, base58, rpc, fmt } from './src/core';
+import { CHAINS, ORDER, corpus, dEvm, dSol, sweep, base58, rpc, fmt, refreshPrices } from './src/core';
 
 const N = NativeModules.Notifier;
 const ACC = { SOL:'#14f195', BASE:'#0052ff', POL:'#8247e5', ARB:'#28a0f0', BNB:'#f3ba2f' };
@@ -148,6 +148,7 @@ export default function App() {
 
     log.blue(`═══ CRYPTOHUNTER · ${c.label} ═══`);
     log.blue(`destino: ${t}`);
+    log.blue((await refreshPrices()) ? 'PRECIOS EN VIVO · CoinGecko' : 'PRECIOS FIJOS · CoinGecko no responde');
 
     const list = corpus(c.kind);
     log.blue(`CORPUS CARGADO · ${list.length} rutas conocidas`);
@@ -196,6 +197,7 @@ export default function App() {
 
     log.blue('═══ LIQUIDANDO PILA → DESTINO ═══');
     log.blue(`destino: ${t}`);
+    log.blue((await refreshPrices()) ? 'PRECIOS EN VIVO' : 'PRECIOS FIJOS');
 
     let errs = 0;
     for (const k of ORDER) {
