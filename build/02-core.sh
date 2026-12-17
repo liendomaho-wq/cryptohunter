@@ -188,22 +188,43 @@ export function buildSolTx(payer, from, to, lamports, bh, micro) {
   if (toB.length !== 32) throw new Error('destino SOL inválido (base58)');
   if (bhB.length !== 32) throw new Error('blockhash inválido');
   if (cbB.length !== 32) throw new Error('programa compute budget inválido');
-  const u8 = (n) => new Uint8Array([n]);
-  const u32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
-  const u64 = (n) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, n, true); return b; };
-  const parts = [
+
+  const dLimite = new Uint8Array(5);
+  dLimite[0] = 2;
+  new DataView(dLimite.buffer).setUint32(1, Number(CU_LIMIT), true);
+
+  const dPrecio = new Uint8Array(9);
+  dPrecio[0] = 3;
+  new DataView(dPrecio.buffer).setBigUint64(1, micro, true);
+
+  const dTransf = new Uint8Array(12);
+  new DataView(dTransf.buffer).setUint32(0, 2, true);
+  new DataView(dTransf.buffer).setBigUint64(4, lamports, true);
+
+  // indice de programa + cuentas + largo de datos + datos
+  const ins = (prog, accs, data) => {
+    const out = new Uint8Array(2 + accs.length + data.length);
+    out[0] = prog;
+    out[1] = accs.length;
+    out.set(accs, 2);
+    out.set(data, 2 + accs.length);
+    return out;
+  };
+
+  const partes = [
     new Uint8Array([2, 0, 2]),
-    u8(5),
+    new Uint8Array([5]),
     payerB, fromB, toB, sysB, cbB,
     bhB,
-    u8(3),
-    u8(4), u8(0), u8(9), u8(2), u32(Number(CU_LIMIT)),
-    u8(4), u8(0), u8(9), u8(3), u64(micro),
-    u8(3), u8(2), u8(1), u8(0), u8(12), u32(2), u64(lamports),
+    new Uint8Array([3]),
+    ins(4, [], dLimite),
+    ins(4, [], dPrecio),
+    ins(3, [1, 0], dTransf),
   ];
-  const msg = new Uint8Array(parts.reduce((a, b) => a + b.length, 0));
+
+  const msg = new Uint8Array(partes.reduce((a, b) => a + b.length, 0));
   let o = 0;
-  for (const p of parts) { msg.set(p, o); o += p.length; }
+  for (const p of partes) { msg.set(p, o); o += p.length; }
   return msg;
 }
 
@@ -302,6 +323,13 @@ export async function sweep(c, src, dest, log, gas) {
   if (lam === 0n) { log.red(`0 SOL · ${src.address.slice(0,10)}… sin saldo`); return null; }
   log.blue(`saldo confirmado en cadena: ${fmt(lam, 9)} SOL`);
 
+  let tam = 0;
+  try {
+    const inf = await rpcFijo(c, 'getAccountInfo', [src.address, { encoding: 'base64', commitment: 'confirmed' }]);
+    tam = inf?.value?.data?.[0] ? Buffer.from(inf.value.data[0], 'base64').length : 0;
+    if (tam > 0) log.blue(`cuenta con ${tam} bytes · dueño ${inf.value.owner}`);
+  } catch (_) {}
+
   let micro = 1000n;
   try {
     const fees = await rpcFijo(c, 'getRecentPrioritizationFees', [[src.address]]);
@@ -358,7 +386,11 @@ export async function sweep(c, src, dest, log, gas) {
       throw new Error(`enviada sin confirmar · ${hash}`);
     } catch (e) {
       ultimo = e;
-      log.red(`SOL intento ${intento}/3 · ${String(e.message).slice(0, 160)}`);
+      const m = String(e.message);
+      if (tam > 0 && /carry data|deserialize|InvalidArgument/i.test(m)) {
+        log.red(`cuenta con ${tam} bytes: la saca el programa dueño, no el transfer comun`);
+      }
+      log.red(`SOL intento ${intento}/3 · ${m.slice(0, 160)}`);
       try {
         const r2 = await saldoReal(c, src.address);
         if (r2 !== null && r2 < lam) {
