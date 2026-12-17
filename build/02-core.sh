@@ -479,5 +479,4 @@ export async function sweep(c, src, dest, log, gas) {
   throw ultimo;
 }
 X
-
 echo "  ok: 02-core"
