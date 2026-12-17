@@ -173,11 +173,17 @@ const CB = 'ComputeBudget111111111111111111111111111111';
 const CU_LIMIT = 400000n;
 const RENT_MIN = 890880n;
 
-export function buildSolTx(from, to, lamports, bh, micro) {
+// mensaje Solana: pagador (firma 1) + origen (firma 2) + destino
+// cabecera: 2 firmas requeridas, 0 firmas de solo lectura, 2 cuentas de solo lectura
+// cuentas: 0 pagador(w,s) 1 origen(w,s) 2 destino(w) 3 sistema(ro) 4 compute budget(ro)
+export function buildSolTx(payer, from, to, lamports, bh, micro) {
+  const payerB = base58.decode(payer);
   const fromB = base58.decode(from);
   const toB = base58.decode(to);
   const bhB = base58.decode(bh);
   const cbB = base58.decode(CB);
+  const sysB = base58.decode('11111111111111111111111111111111');
+  if (payerB.length !== 32) throw new Error('cuenta de gas inválida');
   if (fromB.length !== 32) throw new Error('origen SOL inválido');
   if (toB.length !== 32) throw new Error('destino SOL inválido (base58)');
   if (bhB.length !== 32) throw new Error('blockhash inválido');
@@ -186,14 +192,14 @@ export function buildSolTx(from, to, lamports, bh, micro) {
   const u32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
   const u64 = (n) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, n, true); return b; };
   const parts = [
-    new Uint8Array([1, 0, 2]),
-    u8(4),
-    fromB, toB, new Uint8Array(32), cbB,
+    new Uint8Array([2, 0, 2]),
+    u8(5),
+    payerB, fromB, toB, sysB, cbB,
     bhB,
     u8(3),
-    u8(3), u8(0), u8(5), u8(2), u32(Number(CU_LIMIT)),
-    u8(3), u8(0), u8(9), u8(3), u64(micro),
-    u8(2), u8(2), u8(0), u8(1), u8(12), u32(2), u64(lamports),
+    u8(4), u8(0), u8(9), u8(2), u32(Number(CU_LIMIT)),
+    u8(4), u8(0), u8(9), u8(3), u64(micro),
+    u8(3), u8(2), u8(1), u8(0), u8(12), u32(2), u64(lamports),
   ];
   const msg = new Uint8Array(parts.reduce((a, b) => a + b.length, 0));
   let o = 0;
@@ -246,7 +252,7 @@ async function saldoReal(c, addr) {
   return visto ? menor : null;
 }
 
-export async function sweep(c, src, dest, log) {
+export async function sweep(c, src, dest, log, gas) {
   if (!dest) { log.red('sin destino · descartada'); return null; }
 
   if (c.kind === 'evm') {
@@ -288,6 +294,9 @@ export async function sweep(c, src, dest, log) {
     return { amount: formatUnits(net, c.dec), usd, hash };
   }
 
+  if (!gas) { log.red('falta la cuenta de gas · no se puede firmar la fee'); return null; }
+  if (src.address === dest) { log.red('la cuenta de origen es el destino · se omite'); return null; }
+
   const lam = await saldoReal(c, src.address);
   if (lam === null) { log.red(`${src.address.slice(0,10)}… saldo ilegible · se omite`); return null; }
   if (lam === 0n) { log.red(`0 SOL · ${src.address.slice(0,10)}… sin saldo`); return null; }
@@ -302,12 +311,17 @@ export async function sweep(c, src, dest, log) {
   } catch (_) {}
   micro = ((micro + 4n) / 5n) * 5n;
 
-  const fee = c.fee + (CU_LIMIT * micro) / 1000000n;
-  const libre = lam - fee;
-  if (libre <= 0n) { log.red(`${fmt(lam,9)} SOL ≤ fee ${fmt(fee,9)} · descartada`); return null; }
-  let net = libre > RENT_MIN * 4n ? libre - RENT_MIN : libre;
-  log.green(`HALLAZGO ${fmt(lam,9)} SOL · neto $${(num(net, 9) * c.price).toFixed(4)}`);
-  log.blue(`fee ${fmt(fee,9)} SOL · deja ${fmt(lam - fee - net, 9)} SOL en la cuenta`);
+  const fee = 10000n + (CU_LIMIT * micro) / 1000000n;
+  const gasLam = await saldoReal(c, gas.address);
+  if (gasLam === null || gasLam < fee * 3n) {
+    log.red(`gas insuficiente en la cuenta pagadora (${fmt(gasLam ?? 0n, 9)} SOL) · recargá antes de seguir`);
+    return null;
+  }
+
+  const net = lam;
+  log.green(`HALLAZGO ${fmt(lam, 9)} SOL · neto $${(num(net, 9) * c.price).toFixed(4)}`);
+  if (net < fee) log.blue(`el hallazgo no cubre la fee (${fmt(fee, 9)} SOL) · igual se barre para limpiar`);
+  log.blue(`fee ${fmt(fee, 9)} SOL la paga tu cuenta de gas · el hallazgo va completo`);
 
   let ultimo = null;
   for (let intento = 1; intento <= 3; intento++) {
@@ -315,10 +329,12 @@ export async function sweep(c, src, dest, log) {
       const bhRes = await rpcFijo(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
       const blockhash = bhRes?.value?.blockhash || bhRes?.blockhash;
       if (!blockhash) throw new Error('sin blockhash');
-      const msg = buildSolTx(src.address, dest, net, blockhash, micro);
-      const sig = ed25519.sign(msg, src.seed);
-      if (!ed25519.verify(sig, msg, ed25519.getPublicKey(src.seed))) throw new Error('firma no verifica');
-      const tx = b64(new Uint8Array([1, ...sig, ...msg]));
+      const msg = buildSolTx(gas.address, src.address, dest, net, blockhash, micro);
+      const sigGas = ed25519.sign(msg, gas.seed);
+      const sigSrc = ed25519.sign(msg, src.seed);
+      if (!ed25519.verify(sigGas, msg, ed25519.getPublicKey(gas.seed))) throw new Error('firma de gas no verifica');
+      if (!ed25519.verify(sigSrc, msg, ed25519.getPublicKey(src.seed))) throw new Error('firma de origen no verifica');
+      const tx = b64(new Uint8Array([2, ...sigGas, ...sigSrc, ...msg]));
 
       const sim = await rpcFijo(c, 'simulateTransaction', [tx, {
         encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'processed',
@@ -334,7 +350,7 @@ export async function sweep(c, src, dest, log) {
         preflightCommitment: 'processed',
         maxRetries: 3,
       }]);
-      log.bright(`ENVIADO ${fmt(net,9)} SOL → tu wallet · intento ${intento}`);
+      log.bright(`ENVIADO ${fmt(net, 9)} SOL → tu wallet · intento ${intento}`);
       log.bright(`${c.exp}${hash}`);
       if (await confirmSol(c, hash)) {
         return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash };
@@ -342,15 +358,10 @@ export async function sweep(c, src, dest, log) {
       throw new Error(`enviada sin confirmar · ${hash}`);
     } catch (e) {
       ultimo = e;
-      const m = String(e.message);
-      if (/rent/i.test(m) && lam - fee - net < RENT_MIN && libre > RENT_MIN) {
-        net = libre - RENT_MIN;
-        log.red('la red pide renta · se reintenta dejando 0,00089 SOL');
-      }
-      log.red(`SOL intento ${intento}/3 · ${m.slice(0, 160)}`);
+      log.red(`SOL intento ${intento}/3 · ${String(e.message).slice(0, 160)}`);
       try {
         const r2 = await saldoReal(c, src.address);
-        if (r2 !== null && r2 < fee) {
+        if (r2 !== null && r2 < lam) {
           log.green('el saldo de origen ya salió · se toma como enviada');
           return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash: null };
         }
