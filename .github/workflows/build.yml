@@ -47,6 +47,9 @@ jobs:
       - name: Instalar dependencias
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
+      - name: Aplicar parche SOL y rutas Android
+        run: bash build/build/08-patch.sh
+
       - name: Verificar parches de codigo
         run: |
           set -euo pipefail

@@ -25,8 +25,4 @@ grep -q 'androidx.appcompat' "$G"        || { echo "FALLO appcompat"; exit 1; }
 grep -q 'cli-platform-android' package.json || { echo "FALLO cli"; exit 1; }
 grep -q 'debuggableVariants' "$G"        || { echo "FALLO bundling"; exit 1; }
 
-if [ -f build/build/08-patch.sh ]; then
-  bash build/build/08-patch.sh
-fi
-
 echo "parches OK"
