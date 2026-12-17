@@ -12,42 +12,54 @@ export { base58 };
 
 export const CHAINS = {
   sol: { key:'sol', label:'SOL', sym:'SOL', kind:'sol', dec:9, price:150, fee:5000n,
-    rpcs:['https://solana-rpc.publicnode.com','https://api.mainnet-beta.solana.com'],
+    rpcs:['https://api.mainnet-beta.solana.com','https://solana-rpc.publicnode.com'],
     exp:'https://solscan.io/tx/' },
   base: { key:'base', label:'BASE', sym:'ETH', kind:'evm', id:8453, dec:18, price:3000, gl:21000n,
-    rpcs:['https://base-rpc.publicnode.com','https://mainnet.base.org'],
+    rpcs:['https://mainnet.base.org','https://base-rpc.publicnode.com'],
     exp:'https://basescan.org/tx/' },
   pol: { key:'pol', label:'POL', sym:'POL', kind:'evm', id:137, dec:18, price:0.4, gl:21000n,
-    rpcs:['https://polygon-bor-rpc.publicnode.com','https://polygon-rpc.com'],
+    rpcs:['https://polygon-rpc.com','https://polygon-bor-rpc.publicnode.com'],
     exp:'https://polygonscan.com/tx/' },
   arb: { key:'arb', label:'ARB', sym:'ETH', kind:'evm', id:42161, dec:18, price:3000, gl:21000n,
-    rpcs:['https://arbitrum-one-rpc.publicnode.com','https://arb1.arbitrum.io/rpc'],
+    rpcs:['https://arb1.arbitrum.io/rpc','https://arbitrum-one-rpc.publicnode.com'],
     exp:'https://arbiscan.io/tx/' },
   bnb: { key:'bnb', label:'BNB', sym:'BNB', kind:'evm', id:56, dec:18, price:600, gl:21000n,
-    rpcs:['https://bsc-rpc.publicnode.com','https://bsc-dataseed.binance.org'],
+    rpcs:['https://bsc-dataseed.binance.org','https://bsc-rpc.publicnode.com'],
     exp:'https://bscscan.com/tx/' },
 };
 export const ORDER = ['sol','base','pol','arb','bnb'];
 
+async function rpcUrl(url, method, params = [], ms = 8000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  try {
+    const r = await fetch(url, { method:'POST', headers:{ 'content-type':'application/json' },
+      body: JSON.stringify({ jsonrpc:'2.0', id:1, method, params }), signal: ac.signal });
+    const j = await r.json();
+    if (j.error) {
+      const lg = j.error?.data?.logs;
+      const extra = Array.isArray(lg) && lg.length ? ' :: ' + lg.slice(-4).join(' | ') : '';
+      throw new Error((j.error.message || 'rpc') + extra);
+    }
+    return j.result;
+  } finally { clearTimeout(t); }
+}
+
 const cur = {};
-export async function rpc(c, method, params = [], ms = 7000) {
+export async function rpc(c, method, params = [], ms = 8000) {
   cur[c.key] = ((cur[c.key] ?? -1) + 1) % c.rpcs.length;
   const list = [...c.rpcs.slice(cur[c.key]), ...c.rpcs.slice(0, cur[c.key])];
   let last = new Error('sin endpoints');
   for (const url of list) {
-    const ac = new AbortController();
-    const t = setTimeout(() => ac.abort(), ms);
-    try {
-      const r = await fetch(url, { method:'POST', headers:{ 'content-type':'application/json' },
-        body: JSON.stringify({ jsonrpc:'2.0', id:1, method, params }), signal: ac.signal });
-      const j = await r.json();
-      if (j.error) {
-        const lg = j.error?.data?.logs;
-        const extra = Array.isArray(lg) && lg.length ? ' :: ' + lg.slice(-4).join(' | ') : '';
-        throw new Error((j.error.message || 'rpc') + extra);
-      }
-      return j.result;
-    } catch (e) { last = e; } finally { clearTimeout(t); }
+    try { return await rpcUrl(url, method, params, ms); } catch (e) { last = e; }
+  }
+  throw last;
+}
+
+async function rpcFijo(c, method, params = [], ms = 8000) {
+  let last = new Error('sin endpoints');
+  for (const url of c.rpcs) {
+    try { return await rpcUrl(url, method, params, ms); } catch (e) { last = e; }
   }
   throw last;
 }
@@ -191,24 +203,12 @@ export function buildSolTx(from, to, lamports, bh, micro) {
 
 const b64 = (u8) => Buffer.from(u8).toString('base64');
 
-async function confirmEvm(c, hash) {
-  for (let i = 0; i < 15; i++) {
-    await new Promise((r) => setTimeout(r, 1500));
-    let rc = null;
-    try { rc = await rpc(c, 'eth_getTransactionReceipt', [hash]); } catch (_) { rc = null; }
-    if (!rc) continue;
-    if (rc.status === '0x1' || rc.status === 1) return true;
-    throw new Error('la transacción revirtió en cadena');
-  }
-  return false;
-}
-
 async function confirmSol(c, hash) {
   for (let i = 0; i < 15; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     let st = null;
     try {
-      const res = await rpc(c, 'getSignatureStatuses', [[hash], { searchTransactionHistory: true }]);
+      const res = await rpcFijo(c, 'getSignatureStatuses', [[hash], { searchTransactionHistory: true }]);
       st = res?.value?.[0] ?? null;
     } catch (_) { st = null; }
     if (!st) continue;
@@ -218,16 +218,44 @@ async function confirmSol(c, hash) {
   return false;
 }
 
+async function confirmEvm(c, hash) {
+  for (let i = 0; i < 15; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    let rc = null;
+    try { rc = await rpcFijo(c, 'eth_getTransactionReceipt', [hash]); } catch (_) { rc = null; }
+    if (!rc) continue;
+    if (rc.status === '0x1' || rc.status === 1) return true;
+    throw new Error('la transacción revirtió en cadena');
+  }
+  return false;
+}
+
+// lee la cuenta en TODOS los nodos y devuelve el saldo mas bajo
+// null = ningun nodo la vio / ninguno respondio
+async function saldoReal(c, addr) {
+  let visto = false;
+  let menor = null;
+  for (const url of c.rpcs) {
+    try {
+      const j = await rpcUrl(url, 'getAccountInfo', [addr, { encoding: 'base64', commitment: 'confirmed' }]);
+      visto = true;
+      const lam = j?.value ? BigInt(j.value.lamports) : 0n;
+      if (menor === null || lam < menor) menor = lam;
+    } catch (_) {}
+  }
+  return visto ? menor : null;
+}
+
 export async function sweep(c, src, dest, log) {
   if (!dest) { log.red('sin destino · descartada'); return null; }
 
   if (c.kind === 'evm') {
-    const bal = BigInt(await rpc(c, 'eth_getBalance', [src.address, 'latest']));
+    const bal = BigInt(await rpcFijo(c, 'eth_getBalance', [src.address, 'latest']));
     if (bal === 0n) { log.red(`0 ${c.sym} · ${src.address.slice(0,10)}… sin saldo`); return null; }
 
-    let gp = (BigInt(await rpc(c, 'eth_gasPrice', [])) * 130n) / 100n;
+    let gp = (BigInt(await rpcFijo(c, 'eth_gasPrice', [])) * 130n) / 100n;
     try {
-      const blk = await rpc(c, 'eth_getBlockByNumber', ['latest', false]);
+      const blk = await rpcFijo(c, 'eth_getBlockByNumber', ['latest', false]);
       const baseFee = blk?.baseFeePerGas ? BigInt(blk.baseFeePerGas) : 0n;
       const minGp = (baseFee * 125n) / 100n + 1000000n;
       if (gp < minGp) gp = minGp;
@@ -236,7 +264,7 @@ export async function sweep(c, src, dest, log) {
     let gl = c.gl;
     try {
       const sonda = bal > gl * gp ? bal - gl * gp : bal / 2n;
-      const est = BigInt(await rpc(c, 'eth_estimateGas', [
+      const est = BigInt(await rpcFijo(c, 'eth_estimateGas', [
         { from: src.address, to: dest, value: '0x' + sonda.toString(16) }]));
       if (est > gl) gl = (est * 120n) / 100n;
     } catch (_) {}
@@ -250,67 +278,63 @@ export async function sweep(c, src, dest, log) {
     if (net <= 0n) { log.red('neto 0 · descartada'); return null; }
     const usd = num(net, c.dec) * c.price;
     log.green(`HALLAZGO ${fmt(bal, c.dec)} ${c.sym} · neto $${usd.toFixed(4)}`);
-    const nonce = BigInt(await rpc(c, 'eth_getTransactionCount', [src.address, 'pending']));
+    const nonce = BigInt(await rpcFijo(c, 'eth_getTransactionCount', [src.address, 'pending']));
     const raw = await src.wallet.signTransaction({ to: dest, value: net,
       gasLimit: gl, gasPrice: gp, nonce, chainId: c.id, type: 0 });
-    const hash = await rpc(c, 'eth_sendRawTransaction', [raw]);
+    const hash = await rpcFijo(c, 'eth_sendRawTransaction', [raw]);
     log.bright(`ENVIADO ${fmt(net, c.dec)} ${c.sym} → tu wallet`);
     log.bright(`${c.exp}${hash}`);
     if (!(await confirmEvm(c, hash))) throw new Error(`enviada sin confirmar · ${hash}`);
     return { amount: formatUnits(net, c.dec), usd, hash };
   }
 
-  const r = await rpc(c, 'getBalance', [src.address, { commitment: 'confirmed' }]);
-  const lam = BigInt(r?.value ?? 0);
+  const lam = await saldoReal(c, src.address);
+  if (lam === null) { log.red(`${src.address.slice(0,10)}… saldo ilegible · se omite`); return null; }
   if (lam === 0n) { log.red(`0 SOL · ${src.address.slice(0,10)}… sin saldo`); return null; }
+  log.blue(`saldo confirmado en cadena: ${fmt(lam, 9)} SOL`);
 
   let micro = 1000n;
   try {
-    const fees = await rpc(c, 'getRecentPrioritizationFees', [[src.address]]);
+    const fees = await rpcFijo(c, 'getRecentPrioritizationFees', [[src.address]]);
     const arr = Array.isArray(fees) ? fees : [];
     const max = arr.reduce((a, x) => Math.max(a, Number(x?.prioritizationFee ?? 0)), 0);
     if (max > 0) micro = BigInt(Math.max(1000, Math.min(max, 200000)));
   } catch (_) {}
   micro = ((micro + 4n) / 5n) * 5n;
 
-  let fee = null;
-  let exacta = false;
-  try {
-    const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
-    const bhTmp = bhRes?.value?.blockhash || bhRes?.blockhash;
-    if (bhTmp) {
-      const probe = buildSolTx(src.address, dest, lam, bhTmp, micro);
-      const fr = await rpc(c, 'getFeeForMessage', [b64(probe), 'processed']);
-      if (fr && typeof fr.value === 'number' && fr.value > 0) { fee = BigInt(fr.value); exacta = true; }
-      else if (fr && fr.value === null) log.red('la red rechazó el mensaje · se reintenta');
-    }
-  } catch (_) {}
-  if (fee === null) fee = c.fee + (CU_LIMIT * micro) / 1000000n;
-
-  if (lam <= fee) { log.red(`${fmt(lam,9)} SOL ≤ fee ${fmt(fee,9)} · descartada`); return null; }
-  let net = lam - fee;
-  let reserva = 0n;
-  if (!exacta && lam > fee + RENT_MIN) { reserva = RENT_MIN; net = lam - fee - RENT_MIN; }
+  const fee = c.fee + (CU_LIMIT * micro) / 1000000n;
+  const libre = lam - fee;
+  if (libre <= 0n) { log.red(`${fmt(lam,9)} SOL ≤ fee ${fmt(fee,9)} · descartada`); return null; }
+  let net = libre > RENT_MIN * 4n ? libre - RENT_MIN : libre;
   log.green(`HALLAZGO ${fmt(lam,9)} SOL · neto $${(num(net, 9) * c.price).toFixed(4)}`);
-  log.blue(`comisión exacta ${fmt(fee,9)} SOL · saldo de la cuenta queda en ${fmt(lam - fee - net, 9)}`);
+  log.blue(`fee ${fmt(fee,9)} SOL · deja ${fmt(lam - fee - net, 9)} SOL en la cuenta`);
 
   let ultimo = null;
   for (let intento = 1; intento <= 3; intento++) {
-    const sinPreflight = intento === 3;
     try {
-      const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
+      const bhRes = await rpcFijo(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
       const blockhash = bhRes?.value?.blockhash || bhRes?.blockhash;
       if (!blockhash) throw new Error('sin blockhash');
       const msg = buildSolTx(src.address, dest, net, blockhash, micro);
       const sig = ed25519.sign(msg, src.seed);
       if (!ed25519.verify(sig, msg, ed25519.getPublicKey(src.seed))) throw new Error('firma no verifica');
-      const hash = await rpc(c, 'sendTransaction', [b64(new Uint8Array([1, ...sig, ...msg])), {
+      const tx = b64(new Uint8Array([1, ...sig, ...msg]));
+
+      const sim = await rpcFijo(c, 'simulateTransaction', [tx, {
+        encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'processed',
+      }]);
+      if (sim?.value?.err) {
+        const lg = Array.isArray(sim.value.logs) ? sim.value.logs.slice(-3).join(' | ') : '';
+        throw new Error('simulación: ' + JSON.stringify(sim.value.err).slice(0, 90) + ' :: ' + lg);
+      }
+
+      const hash = await rpcFijo(c, 'sendTransaction', [tx, {
         encoding: 'base64',
-        skipPreflight: sinPreflight,
+        skipPreflight: intento > 1,
         preflightCommitment: 'processed',
         maxRetries: 3,
       }]);
-      log.bright(`ENVIADO ${fmt(net,9)} SOL → tu wallet · intento ${intento} · prio ${micro} uL`);
+      log.bright(`ENVIADO ${fmt(net,9)} SOL → tu wallet · intento ${intento}`);
       log.bright(`${c.exp}${hash}`);
       if (await confirmSol(c, hash)) {
         return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash };
@@ -319,20 +343,19 @@ export async function sweep(c, src, dest, log) {
     } catch (e) {
       ultimo = e;
       const m = String(e.message);
-      if (/rent/i.test(m) && reserva === 0n && lam > fee + RENT_MIN) {
-        reserva = RENT_MIN;
-        net = lam - fee - RENT_MIN;
-        log.red('la red pidió renta · se reintenta dejando 0,00089 SOL');
+      if (/rent/i.test(m) && lam - fee - net < RENT_MIN && libre > RENT_MIN) {
+        net = libre - RENT_MIN;
+        log.red('la red pide renta · se reintenta dejando 0,00089 SOL');
       }
-      log.red(`SOL intento ${intento}/3${sinPreflight ? ' (sin preflight)' : ''} · ${m.slice(0, 150)}`);
+      log.red(`SOL intento ${intento}/3 · ${m.slice(0, 160)}`);
       try {
-        const r2 = await rpc(c, 'getBalance', [src.address, { commitment: 'confirmed' }]);
-        if (BigInt(r2?.value ?? 0) < fee) {
+        const r2 = await saldoReal(c, src.address);
+        if (r2 !== null && r2 < fee) {
           log.green('el saldo de origen ya salió · se toma como enviada');
           return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash: null };
         }
       } catch (_) {}
-      if (intento < 3) await new Promise((z) => setTimeout(z, 800));
+      if (intento < 3) await new Promise((z) => setTimeout(z, 900));
     }
   }
   throw ultimo;
