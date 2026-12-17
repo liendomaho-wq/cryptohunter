@@ -158,8 +158,10 @@ const num = (v, d) => Number(formatUnits(v, d));
 export const toNum = (v, d) => Number(formatUnits(v, d));
 
 const CB = 'ComputeBudget111111111111111111111111111111';
+const CU_LIMIT = 400000n;
+const RENT_MIN = 890880n;
 
-export function buildSolTx(from, to, lamports, bh, micro = 0n) {
+export function buildSolTx(from, to, lamports, bh, micro) {
   const fromB = base58.decode(from);
   const toB = base58.decode(to);
   const bhB = base58.decode(bh);
@@ -171,15 +173,14 @@ export function buildSolTx(from, to, lamports, bh, micro = 0n) {
   const u8 = (n) => new Uint8Array([n]);
   const u32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
   const u64 = (n) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, n, true); return b; };
-  const prio = micro > 0n;
   const parts = [
-    new Uint8Array([1, 0, prio ? 2 : 1]),
-    u8(prio ? 4 : 3),
-    fromB, toB, new Uint8Array(32),
-    ...(prio ? [cbB] : []),
+    new Uint8Array([1, 0, 2]),
+    u8(4),
+    fromB, toB, new Uint8Array(32), cbB,
     bhB,
-    u8(prio ? 2 : 1),
-    ...(prio ? [u8(3), u8(0), u8(9), u8(3), u64(micro)] : []),
+    u8(3),
+    u8(3), u8(0), u8(5), u8(2), u32(Number(CU_LIMIT)),
+    u8(3), u8(0), u8(9), u8(3), u64(micro),
     u8(2), u8(2), u8(0), u8(1), u8(12), u32(2), u64(lamports),
   ];
   const msg = new Uint8Array(parts.reduce((a, b) => a + b.length, 0));
@@ -189,7 +190,7 @@ export function buildSolTx(from, to, lamports, bh, micro = 0n) {
 }
 
 async function confirmEvm(c, hash, log) {
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 15; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     let rc = null;
     try { rc = await rpc(c, 'eth_getTransactionReceipt', [hash]); } catch (_) { rc = null; }
@@ -197,24 +198,22 @@ async function confirmEvm(c, hash, log) {
     if (rc.status === '0x1' || rc.status === 1) return true;
     throw new Error('la transacción revirtió en cadena');
   }
-  log.red(`sin recibo tras 30 s · ${hash.slice(0, 14)}… (puede confirmar igual)`);
-  return true;
+  return false;
 }
 
 async function confirmSol(c, hash, log) {
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 15; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     let st = null;
     try {
-      const res = await rpc(c, 'getSignatureStatuses', [[hash], { searchTransactionHistory: false }]);
+      const res = await rpc(c, 'getSignatureStatuses', [[hash], { searchTransactionHistory: true }]);
       st = res?.value?.[0] ?? null;
     } catch (_) { st = null; }
     if (!st) continue;
     if (st.err) throw new Error('la transacción falló en cadena: ' + JSON.stringify(st.err).slice(0, 120));
     if (st.slot || st.confirmationStatus === 'confirmed' || st.confirmationStatus === 'finalized') return true;
   }
-  log.red(`sin confirmación tras 30 s · ${hash.slice(0, 14)}… (puede confirmar igual)`);
-  return true;
+  return false;
 }
 
 export async function sweep(c, src, dest, log) {
@@ -255,7 +254,7 @@ export async function sweep(c, src, dest, log) {
     const hash = await rpc(c, 'eth_sendRawTransaction', [raw]);
     log.bright(`ENVIADO ${fmt(net, c.dec)} ${c.sym} → tu wallet`);
     log.bright(`${c.exp}${hash}`);
-    await confirmEvm(c, hash, log);
+    if (!(await confirmEvm(c, hash, log))) throw new Error(`enviada sin confirmar · ${hash}`);
     return { amount: formatUnits(net, c.dec), usd, hash };
   }
 
@@ -268,41 +267,54 @@ export async function sweep(c, src, dest, log) {
     const fees = await rpc(c, 'getRecentPrioritizationFees', [[src.address]]);
     const arr = Array.isArray(fees) ? fees : [];
     const max = arr.reduce((a, x) => Math.max(a, Number(x?.prioritizationFee ?? 0)), 0);
-    if (max > 0) micro = BigInt(Math.max(1000, Math.min(max, 500000)));
+    if (max > 0) micro = BigInt(Math.max(1000, Math.min(max, 200000)));
   } catch (_) {}
+  micro = ((micro + 4n) / 5n) * 5n;
 
-  const prio = (400000n * micro * 2n) / 1000000n + 1n;
-  const need = c.fee + prio;
-  if (lam <= need) { log.red(`${fmt(lam,9)} SOL ≤ fee ${fmt(need,9)} · descartada`); return null; }
-  const net = lam - need;
-  if (net <= 0n) { log.red('neto 0 · descartada'); return null; }
-  const usd = num(net, 9) * c.price;
-  log.green(`HALLAZGO ${fmt(lam,9)} SOL · neto $${usd.toFixed(4)}`);
+  const fee = c.fee + (CU_LIMIT * micro) / 1000000n;
+  if (lam <= fee) { log.red(`${fmt(lam,9)} SOL ≤ fee ${fmt(fee,9)} · descartada`); return null; }
+  let net = lam - fee;
+  let reserva = 0n;
+  log.green(`HALLAZGO ${fmt(lam,9)} SOL · neto $${(num(net, 9) * c.price).toFixed(4)}`);
 
   let ultimo = null;
   for (let intento = 1; intento <= 3; intento++) {
-    const microI = intento === 3 ? micro * 2n : micro;
     const sinPreflight = intento === 3;
     try {
       const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
       const blockhash = bhRes?.value?.blockhash || bhRes?.blockhash;
       if (!blockhash) throw new Error('sin blockhash');
-      const msg = buildSolTx(src.address, dest, net, blockhash, microI);
+      const msg = buildSolTx(src.address, dest, net, blockhash, micro);
       const sig = ed25519.sign(msg, src.seed);
       const b64 = Buffer.from(new Uint8Array([1, ...sig, ...msg])).toString('base64');
       const hash = await rpc(c, 'sendTransaction', [b64, {
         encoding: 'base64',
         skipPreflight: sinPreflight,
-        preflightCommitment: 'confirmed',
+        preflightCommitment: 'processed',
         maxRetries: 3,
       }]);
-      log.bright(`ENVIADO ${fmt(net,9)} SOL → tu wallet · intento ${intento} · prio ${microI} uL`);
+      log.bright(`ENVIADO ${fmt(net,9)} SOL → tu wallet · intento ${intento} · prio ${micro} uL`);
       log.bright(`${c.exp}${hash}`);
-      await confirmSol(c, hash, log);
-      return { amount: formatUnits(net, 9), usd, hash };
+      if (await confirmSol(c, hash, log)) {
+        return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash };
+      }
+      throw new Error(`enviada sin confirmar · ${hash}`);
     } catch (e) {
       ultimo = e;
-      log.red(`SOL intento ${intento}/3${sinPreflight ? ' (sin preflight)' : ''} · ${String(e.message).slice(0, 150)}`);
+      const m = String(e.message);
+      if (/rent/i.test(m) && reserva === 0n && net > RENT_MIN) {
+        reserva = RENT_MIN;
+        net = lam - fee - RENT_MIN;
+        log.red('la cuenta tiene que quedar rent-exempt · se reintenta dejando 0,00089 SOL');
+      }
+      log.red(`SOL intento ${intento}/3${sinPreflight ? ' (sin preflight)' : ''} · ${m.slice(0, 150)}`);
+      try {
+        const r2 = await rpc(c, 'getBalance', [src.address, { commitment: 'confirmed' }]);
+        if (BigInt(r2?.value ?? 0) < fee) {
+          log.green('el saldo de origen ya salió · se toma como enviada');
+          return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash: null };
+        }
+      } catch (_) {}
       if (intento < 3) await new Promise((z) => setTimeout(z, 800));
     }
   }
