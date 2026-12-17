@@ -37,20 +37,23 @@ jobs:
       - name: Verificar parches de codigo
         run: |
           set -e
-          grep -q 'ensurePile'      src/core.js || { echo "::error::FALTA ensurePile"; exit 1; }
+          grep -q 'buildSolTx'      src/core.js || { echo "::error::FALTA buildSolTx"; exit 1; }
           grep -q 'hex32'           src/core.js || { echo "::error::FALTA hex32"; exit 1; }
           grep -q 'isPhrase'        src/core.js || { echo "::error::FALTA soporte de frases"; exit 1; }
           grep -q 'PHRASES'         src/core.js || { echo "::error::FALTAN las frases"; exit 1; }
-          grep -q 'c.res'           src/core.js || { echo "::error::FALTA reserva de fee L1"; exit 1; }
+          grep -q 'eth_estimateGas' src/core.js || { echo "::error::FALTA estimacion de gas"; exit 1; }
+          grep -q 'confirmEvm'      src/core.js || { echo "::error::FALTA confirmacion EVM"; exit 1; }
+          grep -q 'confirmSol'      src/core.js || { echo "::error::FALTA confirmacion SOL"; exit 1; }
           grep -q 'value?.blockhash' src/core.js || { echo "::error::FALTA fix de blockhash"; exit 1; }
           grep -q 'refreshPrices'   src/core.js || { echo "::error::FALTA refresco de precios"; exit 1; }
           grep -q 'getRecentPrioritizationFees' src/core.js || { echo "::error::FALTA priority fee"; exit 1; }
           grep -q 'ComputeBudget'   src/core.js || { echo "::error::FALTA compute budget"; exit 1; }
-          grep -q '__PILE_INIT__'   App.js      || { echo "::error::FALTA re-init de pila"; exit 1; }
-          grep -q 'CSPRNG'          App.js      || { echo "::error::FALTA guarda de CSPRNG"; exit 1; }
+          grep -q 'recuperarTodo'   App.js      || { echo "::error::FALTA RECUPERAR TODO"; exit 1; }
+          grep -q 'ENVIADO A TU WALLET' App.js  || { echo "::error::FALTA barrido directo"; exit 1; }
+          grep -q 'destOk'          App.js      || { echo "::error::FALTA validacion por red"; exit 1; }
           grep -q 'VERIFICANDO DESTINO' App.js  || { echo "::error::FALTA verificacion de destino"; exit 1; }
           grep -q "if (!evmOk && !solOk)" App.js || { echo "::error::FALTA validacion de destino"; exit 1; }
-          grep -q 'stop.current) break' App.js  || { echo "::error::FALTA STOP en liquidacion"; exit 1; }
+          grep -q 'stop.current) break' App.js  || { echo "::error::FALTA STOP"; exit 1; }
           echo "codigo verificado"
 
       - name: Versionar build
@@ -93,7 +96,7 @@ jobs:
           echo "bundle: $(stat -c%s "$B") bytes"
           file "$B" || true
           faltan=0
-          for S in '__PILE_INIT__' 'CSPRNG no disponible' 'CORPUS CARGADO' 'PILA VACIADA' 'VERIFICANDO DESTINO' 'refreshPrices' 'ComputeBudget'; do
+          for S in 'ENVIADO A TU WALLET' 'CORPUS CARGADO' 'RECUPERACI' 'VERIFICANDO DESTINO' 'refreshPrices' 'ComputeBudget' 'eth_estimateGas'; do
             if grep -aq "$S" "$B"; then
               echo "OK    $S"
             else
