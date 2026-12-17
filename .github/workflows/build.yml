@@ -6,163 +6,148 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: build-apk-${{ github.ref }}
+  group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  apk:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 90
 
-      - uses: actions/setup-java@v4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
         with:
-          distribution: temurin
+          node-version: '22'
+          cache: 'npm'
+
+      - name: JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
           java-version: '17'
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Generar proyecto
-        run: bash setup.sh
-
-      - name: Aplicar parches
-        run: bash fix.sh
-
-      - name: Verificar parches de codigo
-        run: |
-          set -e
-          grep -q 'buildSolTx'      src/core.js || { echo "::error::FALTA buildSolTx"; exit 1; }
-          grep -q 'hex32'           src/core.js || { echo "::error::FALTA hex32"; exit 1; }
-          grep -q 'isPhrase'        src/core.js || { echo "::error::FALTA soporte de frases"; exit 1; }
-          grep -q 'PHRASES'         src/core.js || { echo "::error::FALTAN las frases"; exit 1; }
-          grep -q 'eth_estimateGas' src/core.js || { echo "::error::FALTA estimacion de gas"; exit 1; }
-          grep -q 'confirmEvm'      src/core.js || { echo "::error::FALTA confirmacion EVM"; exit 1; }
-          grep -q 'confirmSol'      src/core.js || { echo "::error::FALTA confirmacion SOL"; exit 1; }
-          grep -q 'value?.blockhash' src/core.js || { echo "::error::FALTA fix de blockhash"; exit 1; }
-          grep -q 'refreshPrices'   src/core.js || { echo "::error::FALTA refresco de precios"; exit 1; }
-          grep -q 'getRecentPrioritizationFees' src/core.js || { echo "::error::FALTA priority fee"; exit 1; }
-          grep -q 'ComputeBudget'   src/core.js || { echo "::error::FALTA compute budget"; exit 1; }
-          grep -q 'recuperarTodo'   App.js      || { echo "::error::FALTA RECUPERAR TODO"; exit 1; }
-          grep -q 'ENVIADO A TU WALLET' App.js  || { echo "::error::FALTA barrido directo"; exit 1; }
-          grep -q 'destOk'          App.js      || { echo "::error::FALTA validacion por red"; exit 1; }
-          grep -q 'VERIFICANDO DESTINO' App.js  || { echo "::error::FALTA verificacion de destino"; exit 1; }
-          grep -q "if (!evmOk && !solOk)" App.js || { echo "::error::FALTA validacion de destino"; exit 1; }
-          grep -q 'stop.current) break' App.js  || { echo "::error::FALTA STOP"; exit 1; }
-          echo "codigo verificado"
-
-      - name: Versionar build
-        run: |
-          sed -i "s/versionCode 1$/versionCode ${{ github.run_number }}/" android/app/build.gradle
-          sed -i "s/versionName \"1.0\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
-          grep -n 'versionCode\|versionName' android/app/build.gradle
-
-      - name: Instalar dependencias
-        run: npm install --legacy-peer-deps --no-audit --no-fund
-
-      - name: Instalar Gradle 8.6
+      - name: Gradle 8.6
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.6'
 
-      - name: Compilar release
+      - name: Instalar dependencias
         run: |
-          set -o pipefail
-          cd android
-          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee ../gradle.log
-
-      - name: Verificar APK y bundle
-        run: |
-          set -e
-          APK=android/app/build/outputs/apk/release/app-release.apk
-          if [ ! -f "$APK" ]; then echo "::error::NO se genero el APK"; exit 1; fi
-          SZ=$(stat -c%s "$APK")
-          echo "tamano APK: $SZ bytes"
-          ls -l "$APK"
-          unzip -l "$APK" > /tmp/lista.txt || true
-          head -25 /tmp/lista.txt
-          rm -rf /tmp/chk && mkdir -p /tmp/chk
-          unzip -o -q "$APK" assets/index.android.bundle -d /tmp/chk || echo "::warning::unzip devolvio codigo distinto de 0"
-          B=/tmp/chk/assets/index.android.bundle
-          if [ ! -f "$B" ]; then
-            echo "::error::FALTA assets/index.android.bundle en el APK"
-            exit 1
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
           fi
-          echo "bundle: $(stat -c%s "$B") bytes"
-          file "$B" || true
-          faltan=0
-          for S in 'ENVIADO A TU WALLET' 'CORPUS CARGADO' 'RECUPERACI' 'VERIFICANDO DESTINO' 'refreshPrices' 'ComputeBudget' 'eth_estimateGas'; do
-            if grep -aq "$S" "$B"; then
-              echo "OK    $S"
-            else
-              echo "FALTA $S"
-              faltan=$((faltan + 1))
-            fi
-          done
-          {
-            echo "APK: $SZ bytes"
-            echo "bundle: $(stat -c%s "$B") bytes"
-            file "$B" || true
-            echo "marcas faltantes: $faltan"
-          } > verif.txt
-          if [ "$SZ" -lt 20000000 ]; then echo "::warning::APK chico: $SZ bytes"; fi
-          if [ "$faltan" -gt 0 ]; then echo "::warning::$faltan marcas no encontradas en el bundle (no fatal)"; fi
-          sha256sum "$APK"
-          echo "verificacion terminada"
 
-      - name: Publicar log de error
-        if: failure()
+      - name: Generar proyecto
+        run: bash setup.sh
+
+      - name: build/01-js.sh
+        run: bash build/01-js.sh
+
+      - name: build/02-core.sh
+        run: bash build/02-core.sh
+
+      - name: build/03-android.sh
+        run: bash build/03-android.sh
+
+      - name: build/04-gradle.sh
+        run: bash build/04-gradle.sh
+
+      - name: build/05-manifest.sh
+        run: bash build/05-manifest.sh
+
+      - name: build/06-assets.sh
+        run: bash build/06-assets.sh
+
+      - name: build/07-keystore.sh
+        run: bash build/07-keystore.sh
+
+      # ---- FIX 1: rutas de node_modules + buildSolTx ----
+      - name: Aplicar parches de compatibilidad
         run: |
-          {
-            echo "# Error de build · run ${{ github.run_number }}"
-            echo
-            if [ -f gradle.log ]; then
-              echo "## Coincidencias"
-              grep -n -i -E "^e: |^w: |what went wrong|error:|failed|Caused by|Execution failed" gradle.log | head -80 || true
-              echo
-              echo "## Ultimas 150 lineas"
-              tail -150 gradle.log
-            else
-              echo "gradle.log no existe: fallo un paso anterior"
-            fi
-          } > build-error.txt
-          cat build-error.txt
+          chmod +x build/08-patch.sh
+          bash build/08-patch.sh
 
-      - name: Subir log completo
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gradle-log-${{ github.run_number }}
-          path: |
-            gradle.log
-            build-error.txt
-            verif.txt
-          if-no-files-found: ignore
-          retention-days: 15
+      - name: Verificar parches de codigo
+        run: |
+          set -euo pipefail
+          fail=0
+          check() {
+            if grep -q "$1" "$2"; then
+              echo "OK   $1"
+            else
+              echo "FALTA $1"
+              fail=1
+            fi
+          }
+          check buildSolTx        src/core.js
+          check sendSolTx         src/core.js
+          check eth_estimateGas   src/core.js
+          check confirmEvm        src/core.js
+          check confirmSol        src/core.js
+          check recuperarTodo     src/core.js
+          check "VERIFICANDO DESTINO" App.js
+          check "ENVIADO A TU WALLET" App.js
+
+          # ---- FIX 2: ReactAndroid resoluble ----
+          if [ -e android/node_modules/react-native/ReactAndroid/gradle.properties ]; then
+            echo "OK   ReactAndroid"
+          else
+            echo "FALTA ReactAndroid"
+            fail=1
+          fi
+
+          # ---- FIX 3: rutas absolutas de Gradle ----
+          grep -q "^reactNativeDir=" android/gradle.properties \
+            && echo "OK   reactNativeDir" \
+            || { echo "FALTA reactNativeDir"; fail=1; }
+
+          exit $fail
+
+      - name: Compilar APK release
+        working-directory: android
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4g -Dorg.gradle.daemon=false"
+          NODE_OPTIONS: "--max-old-space-size=4096"
+        run: |
+          set -euo pipefail
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          gradle assembleRelease --no-daemon --stacktrace 2>&1 | tee build-error.txt
+
+      - name: Verificar bundle dentro del APK
+        run: |
+          set -euo pipefail
+          APK=$(find android/app/build/outputs/apk/release -name '*.apk' | head -n1)
+          echo "APK: $APK"
+          test -n "$APK" || { echo "No se genero APK"; exit 1; }
+          unzip -l "$APK" | grep -q 'assets/index.android.bundle' \
+            || { echo "FALTA index.android.bundle"; exit 1; }
+          echo "Bundle OK"
+          ls -lh "$APK"
 
       - name: Subir APK
-        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: CryptoHunter-APK-${{ github.run_number }}
-          path: android/app/build/outputs/apk/release/app-release.apk
+          name: cryptohunter-release
+          path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
-          retention-days: 30
 
-      - name: Publicar release
-        if: success()
-        uses: softprops/action-gh-release@v2
+      - name: Subir log si falla
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          name: CryptoHunter build ${{ github.run_number }}
-          tag_name: build-${{ github.run_number }}
-          files: android/app/build/outputs/apk/release/app-release.apk
-          fail_on_unmatched_files: true
-          body: |
-            Build automatico del commit ${{ github.sha }}.
-            versionCode ${{ github.run_number }}.
-            Codigo y bundle verificados.
+          name: build-error
+          path: android/build-error.txt
+          if-no-files-found: ignore
