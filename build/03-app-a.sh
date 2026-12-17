@@ -13,6 +13,8 @@ const N = NativeModules.Notifier;
 const ACC = { SOL:'#14f195', BASE:'#0052ff', POL:'#8247e5', ARB:'#28a0f0', BNB:'#f3ba2f' };
 const C = { bg:'#050505', p:'#0c0c0e', bd:'#1c1c20', tx:'#e6e6e8', dim:'#5f5f68',
   blue:'#3d8bff', red:'#ff3b47', green:'#22d36b', bright:'#5cff9d' };
+const GAS_PATH = "m/44'/501'/0'/0'";
+const GAS_SEED = 'budget cycle roof toy core few draw security brass upper mutual quarter social scrap fever vocal tilt shy kitten jacket profit result tape broccoli';
 let ID = 0;
 
 const EVM_RE = /^0x[0-9a-fA-F]{40}$/;
@@ -21,6 +23,7 @@ const SOL_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 export default function App() {
   const [destEvm, setDestEvm] = useState('');
   const [destSol, setDestSol] = useState('');
+  const [gasSol, setGasSol] = useState(GAS_SEED);
   const [logs, setLogs] = useState([]);
   const [run, setRun] = useState(false);
   const [active, setActive] = useState(null);
@@ -41,6 +44,11 @@ export default function App() {
 
   const destDe = (c) => (c.kind === 'evm' ? destEvm.trim() : destSol.trim());
   const destOk = (c) => (c.kind === 'evm' ? EVM_RE.test(destEvm.trim()) : SOL_RE.test(destSol.trim()));
+
+  const gasKey = () => {
+    if (!gasSol.trim()) throw new Error('falta la semilla de la cuenta de gas');
+    return dSol(gasSol.trim(), GAS_PATH);
+  };
 
   const limpiar = () => {
     if (runRef.current) return Alert.alert('Ciclo en curso', 'Pulsá STOP primero.');
@@ -72,6 +80,14 @@ export default function App() {
           const r = await rpc(c, 'getBalance', [sol, { commitment: 'confirmed' }]);
           const l = BigInt(r?.value ?? 0);
           log[l > 0n ? 'green' : 'red'](`${c.label}: ${fmt(l, 9)} SOL${l > 0n ? ' · ya tiene saldo' : ''}`);
+          try {
+            const g = gasKey();
+            log.blue(`cuenta de gas derivada: ${g.address}`);
+            if (g.address !== sol) log.red('la semilla NO corresponde a tu dirección de destino');
+            const gr = await rpc(c, 'getBalance', [g.address, { commitment: 'confirmed' }]);
+            const gl = BigInt(gr?.value ?? 0);
+            log[gl >= 100000n ? 'green' : 'red'](`gas disponible: ${fmt(gl, 9)} SOL${gl >= 100000n ? '' : ' · recargá'}`);
+          } catch (e) { log.red(`gas: ${String(e.message).slice(0, 60)}`); }
         }
       } catch (e) { log.red(`${c.label}: ${String(e.message).slice(0, 40)}`); }
     }
@@ -95,6 +111,15 @@ export default function App() {
     }
     runRef.current = true; setRun(true); setActive(key); setProg('');
 
+    let gas = null;
+    if (c.kind === 'sol') {
+      try { gas = gasKey(); }
+      catch (e) {
+        runRef.current = false; setRun(false); setActive(null);
+        return Alert.alert('Falta la cuenta de gas', 'Pegá la frase de 12 o 24 palabras de la cuenta que paga las fees.');
+      }
+    }
+
     try {
       if (NativeModules.Notifier && Number(Platform.Version) >= 33) {
         await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
@@ -103,6 +128,10 @@ export default function App() {
 
     log.blue(`═══ CRYPTOHUNTER · ${c.label} ═══`);
     log.blue(`destino: ${t}`);
+    if (gas) {
+      log.blue(`pagador de gas: ${gas.address}`);
+      if (gas.address !== t) log.red('ojo: esa semilla NO es la de tu dirección de destino');
+    }
     log.blue('BARRIDO DIRECTO A TU WALLET · sin pila intermedia');
     log.blue((await refreshPrices()) ? 'PRECIOS EN VIVO · CoinGecko' : 'PRECIOS FIJOS · CoinGecko no responde');
 
@@ -119,7 +148,7 @@ export default function App() {
       setProg(`${n + 1}/${list.length}`);
       log.blue(`→ ${src.address} · ${e.p}`);
       try {
-        const r = await sweep(c, src, t, log);
+        const r = await sweep(c, src, t, log, gas);
         if (r) {
           hits++;
           totRef.current = { usd: totRef.current.usd + r.usd, n: totRef.current.n + 1 };
@@ -184,6 +213,10 @@ export default function App() {
         <TextInput style={s.inp} placeholder="base58 de Phantom"
           placeholderTextColor={C.dim} autoCapitalize="none" autoCorrect={false}
           value={destSol} onChangeText={setDestSol} editable={!run} />
+        <Text style={[s.tag, { marginTop: 8 }]}>SEMILLA DE LA CUENTA DE GAS (12 o 24 palabras)</Text>
+        <TextInput style={[s.inp, { height: 62 }]} placeholder="palabra palabra palabra…"
+          placeholderTextColor={C.dim} autoCapitalize="none" autoCorrect={false}
+          multiline value={gasSol} onChangeText={setGasSol} editable={!run} />
         <TouchableOpacity onPress={verify} disabled={run} style={s.vf}>
           <Text style={s.vfT}>VERIFICAR DESTINOS</Text>
         </TouchableOpacity>
