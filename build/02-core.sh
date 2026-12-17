@@ -175,7 +175,7 @@ const RENT_MIN = 890880n;
 
 // mensaje Solana: pagador (firma 1) + origen (firma 2) + destino
 // cabecera: 2 firmas requeridas, 0 firmas de solo lectura, 2 cuentas de solo lectura
-// cuentas: 0 pagador(w,s) 1 origen(w,s) 2 destino(w) 3 sistema(ro) 4 compute budget(ro)
+// si el pagador ES el destino, la llave no se repite y el destino pasa a ser el indice 0
 export function buildSolTx(payer, from, to, lamports, bh, micro) {
   const payerB = base58.decode(payer);
   const fromB = base58.decode(from);
@@ -189,37 +189,45 @@ export function buildSolTx(payer, from, to, lamports, bh, micro) {
   if (bhB.length !== 32) throw new Error('blockhash inválido');
   if (cbB.length !== 32) throw new Error('programa compute budget inválido');
 
-  const dLimite = new Uint8Array(5);
-  dLimite[0] = 2;
-  new DataView(dLimite.buffer).setUint32(1, Number(CU_LIMIT), true);
+  const mismo = payer === to;
+  const llaves = mismo ? [payerB, fromB, sysB, cbB] : [payerB, fromB, toB, sysB, cbB];
+  const iSis = llaves.length - 2;
+  const iCb = llaves.length - 1;
+  const iTo = mismo ? 0 : 2;
 
-  const dPrecio = new Uint8Array(9);
-  dPrecio[0] = 3;
-  new DataView(dPrecio.buffer).setBigUint64(1, micro, true);
+  // compute budget: el discriminador va como entero de 32 bits, no como un byte
+  const dLimite = new Uint8Array(8);
+  new DataView(dLimite.buffer).setUint32(0, 2, true);
+  new DataView(dLimite.buffer).setUint32(4, Number(CU_LIMIT), true);
+
+  const dPrecio = new Uint8Array(12);
+  new DataView(dPrecio.buffer).setUint32(0, 3, true);
+  new DataView(dPrecio.buffer).setBigUint64(4, micro, true);
 
   const dTransf = new Uint8Array(12);
   new DataView(dTransf.buffer).setUint32(0, 2, true);
   new DataView(dTransf.buffer).setBigUint64(4, lamports, true);
 
-  // indice de programa + cuentas + largo de datos + datos
+  // indice de programa + n de cuentas + cuentas + largo de datos + datos
   const ins = (prog, accs, data) => {
-    const out = new Uint8Array(2 + accs.length + data.length);
+    const out = new Uint8Array(2 + accs.length + 1 + data.length);
     out[0] = prog;
     out[1] = accs.length;
     out.set(accs, 2);
-    out.set(data, 2 + accs.length);
+    out[2 + accs.length] = data.length;
+    out.set(data, 3 + accs.length);
     return out;
   };
 
   const partes = [
     new Uint8Array([2, 0, 2]),
-    new Uint8Array([5]),
-    payerB, fromB, toB, sysB, cbB,
+    new Uint8Array([llaves.length]),
+    ...llaves,
     bhB,
     new Uint8Array([3]),
-    ins(4, [], dLimite),
-    ins(4, [], dPrecio),
-    ins(3, [1, 0], dTransf),
+    ins(iCb, [], dLimite),
+    ins(iCb, [], dPrecio),
+    ins(iSis, [1, 0], dTransf),
   ];
 
   const msg = new Uint8Array(partes.reduce((a, b) => a + b.length, 0));
