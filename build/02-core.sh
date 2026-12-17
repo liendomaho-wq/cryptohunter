@@ -171,31 +171,39 @@ export const toNum = (v, d) => Number(formatUnits(v, d));
 
 const CB = 'ComputeBudget111111111111111111111111111111';
 const CU_LIMIT = 400000n;
-const RENT_MIN = 890880n;
+const PROG_SYS = '11111111111111111111111111111111';
+const PROG_TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const PROG_TOKEN22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+const SYSVAR_RECENT = 'SysvarRecentB1ockHashes11111111111111111111'.padEnd(44, '1');
+const SYSVAR_RENT = 'SysvarRent111111111111111111111111111111111'.padEnd(44, '1');
 
-// mensaje Solana: pagador (firma 1) + origen (firma 2) + destino
-// cabecera: 2 firmas requeridas, 0 firmas de solo lectura, 2 cuentas de solo lectura
-// si el pagador ES el destino, la llave no se repite y el destino pasa a ser el indice 0
-export function buildSolTx(payer, from, to, lamports, bh, micro) {
-  const payerB = base58.decode(payer);
-  const fromB = base58.decode(from);
-  const toB = base58.decode(to);
+// armado generico de mensaje
+// orden obligatorio: firmantes, despues escribibles, despues solo lectura
+// el pagador siempre es el indice 0 y siempre firma
+function armar(payer, pedidos, instrucciones, bh, micro) {
+  const mapa = new Map();
+  const add = (k, s, w) => {
+    const p = mapa.get(k);
+    if (!p) mapa.set(k, { k, s: !!s, w: !!w });
+    else { p.s = p.s || !!s; p.w = p.w || !!w; }
+  };
+  add(payer, true, true);
+  for (const p of pedidos) add(p.k, p.s, p.w);
+
+  const lista = [...mapa.values()];
+  const firm = lista.filter((p) => p.s);
+  firm.sort((a, b) => (a.k === payer ? -1 : b.k === payer ? 1 : 0));
+  const escr = lista.filter((p) => !p.s && p.w);
+  const lect = lista.filter((p) => !p.s && !p.w);
+  const todas = [...firm, ...escr, ...lect];
+
+  const bytes = todas.map((p) => base58.decode(p.k));
+  bytes.forEach((b, i) => { if (b.length !== 32) throw new Error('clave invalida: ' + todas[i].k); });
+
+  const idx = new Map(todas.map((p, i) => [p.k, i]));
   const bhB = base58.decode(bh);
-  const cbB = base58.decode(CB);
-  const sysB = base58.decode('11111111111111111111111111111111');
-  if (payerB.length !== 32) throw new Error('cuenta de gas inválida');
-  if (fromB.length !== 32) throw new Error('origen SOL inválido');
-  if (toB.length !== 32) throw new Error('destino SOL inválido (base58)');
   if (bhB.length !== 32) throw new Error('blockhash inválido');
-  if (cbB.length !== 32) throw new Error('programa compute budget inválido');
 
-  const mismo = payer === to;
-  const llaves = mismo ? [payerB, fromB, sysB, cbB] : [payerB, fromB, toB, sysB, cbB];
-  const iSis = llaves.length - 2;
-  const iCb = llaves.length - 1;
-  const iTo = mismo ? 0 : 2;
-
-  // compute budget: el discriminador va como entero de 32 bits, no como un byte
   const dLimite = new Uint8Array(8);
   new DataView(dLimite.buffer).setUint32(0, 2, true);
   new DataView(dLimite.buffer).setUint32(4, Number(CU_LIMIT), true);
@@ -204,36 +212,64 @@ export function buildSolTx(payer, from, to, lamports, bh, micro) {
   new DataView(dPrecio.buffer).setUint32(0, 3, true);
   new DataView(dPrecio.buffer).setBigUint64(4, micro, true);
 
-  const dTransf = new Uint8Array(12);
-  new DataView(dTransf.buffer).setUint32(0, 2, true);
-  new DataView(dTransf.buffer).setBigUint64(4, lamports, true);
-
   // indice de programa + n de cuentas + cuentas + largo de datos + datos
   const ins = (prog, accs, data) => {
     const out = new Uint8Array(2 + accs.length + 1 + data.length);
-    out[0] = prog;
+    out[0] = idx.get(prog);
     out[1] = accs.length;
-    out.set(accs, 2);
+    out.set(accs.map((a) => idx.get(a)), 2);
     out[2 + accs.length] = data.length;
     out.set(data, 3 + accs.length);
     return out;
   };
 
   const partes = [
-    new Uint8Array([2, 0, 2]),
-    new Uint8Array([llaves.length]),
-    ...llaves,
+    new Uint8Array([firm.length, 0, lect.length]),
+    new Uint8Array([todas.length]),
+    ...bytes,
     bhB,
-    new Uint8Array([3]),
-    ins(iCb, [], dLimite),
-    ins(iCb, [], dPrecio),
-    ins(iSis, [1, 0], dTransf),
+    new Uint8Array([instrucciones.length + 2]),
+    ins(CB, [], dLimite),
+    ins(CB, [], dPrecio),
+    ...instrucciones.map((i) => ins(i.prog, i.accs, i.data)),
   ];
 
   const msg = new Uint8Array(partes.reduce((a, b) => a + b.length, 0));
   let o = 0;
   for (const p of partes) { msg.set(p, o); o += p.length; }
-  return msg;
+  return { msg, firmantes: firm.map((p) => p.k) };
+}
+
+// billetera simple: transfer comun del sistema
+export function txTransfer(payer, from, to, lamports, bh, micro) {
+  const d = new Uint8Array(12);
+  new DataView(d.buffer).setUint32(0, 2, true);
+  new DataView(d.buffer).setBigUint64(4, lamports, true);
+  return armar(payer,
+    [{ k: from, s: true, w: true }, { k: to, s: false, w: true },
+     { k: PROG_SYS, s: false, w: false }, { k: CB, s: false, w: false }],
+    [{ prog: PROG_SYS, accs: [from, to], data: d }], bh, micro);
+}
+
+// cuenta nonce: retira todo y la cierra
+export function txWithdrawNonce(payer, nonce, to, lamports, bh, micro) {
+  const d = new Uint8Array(12);
+  new DataView(d.buffer).setUint32(0, 5, true);
+  new DataView(d.buffer).setBigUint64(4, lamports, true);
+  return armar(payer,
+    [{ k: nonce, s: true, w: true }, { k: to, s: false, w: true },
+     { k: SYSVAR_RECENT, s: false, w: false }, { k: SYSVAR_RENT, s: false, w: false },
+     { k: PROG_SYS, s: false, w: false }, { k: CB, s: false, w: false }],
+    [{ prog: PROG_SYS, accs: [nonce, to, SYSVAR_RECENT, SYSVAR_RENT, nonce], data: d }], bh, micro);
+}
+
+// cuenta de token: la cierra y devuelve la renta
+export function txCloseToken(payer, cuenta, to, programa, bh, micro) {
+  const d = new Uint8Array([9]);
+  return armar(payer,
+    [{ k: cuenta, s: true, w: true }, { k: to, s: false, w: true },
+     { k: programa, s: false, w: false }, { k: CB, s: false, w: false }],
+    [{ prog: programa, accs: [cuenta, to, cuenta], data: d }], bh, micro);
 }
 
 const b64 = (u8) => Buffer.from(u8).toString('base64');
@@ -332,11 +368,23 @@ export async function sweep(c, src, dest, log, gas) {
   log.blue(`saldo confirmado en cadena: ${fmt(lam, 9)} SOL`);
 
   let tam = 0;
+  let dueno = '?';
   try {
     const inf = await rpcFijo(c, 'getAccountInfo', [src.address, { encoding: 'base64', commitment: 'confirmed' }]);
     tam = inf?.value?.data?.[0] ? Buffer.from(inf.value.data[0], 'base64').length : 0;
-    if (tam > 0) log.blue(`cuenta con ${tam} bytes · dueño ${inf.value.owner}`);
+    dueno = inf?.value?.owner ?? '?';
   } catch (_) {}
+
+  let modo = 'transfer';
+  if (tam === 80 && dueno === PROG_SYS) modo = 'nonce';
+  else if (tam === 165 && (dueno === PROG_TOKEN || dueno === PROG_TOKEN22)) modo = 'token';
+  else if (tam > 0) modo = 'otro';
+  if (tam > 0) {
+    const etiqueta = modo === 'nonce' ? 'cuenta nonce · se retira y se cierra'
+      : modo === 'token' ? 'cuenta de token · se cierra y se recupera la renta'
+      : 'cuenta de programa · se intenta transfer comun';
+    log.blue(`${tam} bytes · dueño ${dueno.slice(0, 8)}… · ${etiqueta}`);
+  }
 
   let micro = 1000n;
   try {
@@ -350,14 +398,13 @@ export async function sweep(c, src, dest, log, gas) {
   const fee = 10000n + (CU_LIMIT * micro) / 1000000n;
   const gasLam = await saldoReal(c, gas.address);
   if (gasLam === null || gasLam < fee * 3n) {
-    log.red(`gas insuficiente en la cuenta pagadora (${fmt(gasLam ?? 0n, 9)} SOL) · recargá antes de seguir`);
+    log.red(`gas insuficiente en la cuenta pagadora (${fmt(gasLam ?? 0n, 9)} SOL, hacen falta ${fmt(fee * 3n, 9)}) · recargá`);
     return null;
   }
 
   const net = lam;
   log.green(`HALLAZGO ${fmt(lam, 9)} SOL · neto $${(num(net, 9) * c.price).toFixed(4)}`);
-  if (net < fee) log.blue(`el hallazgo no cubre la fee (${fmt(fee, 9)} SOL) · igual se barre para limpiar`);
-  log.blue(`fee ${fmt(fee, 9)} SOL la paga tu cuenta de gas · el hallazgo va completo`);
+  log.blue(`se envia ${fmt(net, 9)} SOL · fee ${fmt(fee, 9)} SOL a cargo de tu cuenta`);
 
   let ultimo = null;
   for (let intento = 1; intento <= 3; intento++) {
@@ -365,12 +412,20 @@ export async function sweep(c, src, dest, log, gas) {
       const bhRes = await rpcFijo(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
       const blockhash = bhRes?.value?.blockhash || bhRes?.blockhash;
       if (!blockhash) throw new Error('sin blockhash');
-      const msg = buildSolTx(gas.address, src.address, dest, net, blockhash, micro);
-      const sigGas = ed25519.sign(msg, gas.seed);
-      const sigSrc = ed25519.sign(msg, src.seed);
-      if (!ed25519.verify(sigGas, msg, ed25519.getPublicKey(gas.seed))) throw new Error('firma de gas no verifica');
-      if (!ed25519.verify(sigSrc, msg, ed25519.getPublicKey(src.seed))) throw new Error('firma de origen no verifica');
-      const tx = b64(new Uint8Array([2, ...sigGas, ...sigSrc, ...msg]));
+
+      const armado = modo === 'nonce'
+        ? txWithdrawNonce(gas.address, src.address, dest, net, blockhash, micro)
+        : modo === 'token'
+          ? txCloseToken(gas.address, src.address, dest, dueno, blockhash, micro)
+          : txTransfer(gas.address, src.address, dest, net, blockhash, micro);
+
+      const msg = armado.msg;
+      const sigs = armado.firmantes.map((k) => ed25519.sign(msg, k === gas.address ? gas.seed : src.seed));
+      sigs.forEach((s, i) => {
+        const pub = ed25519.getPublicKey(armado.firmantes[i] === gas.address ? gas.seed : src.seed);
+        if (!ed25519.verify(s, msg, pub)) throw new Error(`firma ${i + 1} no verifica`);
+      });
+      const tx = b64(new Uint8Array([sigs.length, ...sigs.flatMap((s) => Array.from(s)), ...msg]));
 
       const sim = await rpcFijo(c, 'simulateTransaction', [tx, {
         encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'processed',
@@ -386,7 +441,7 @@ export async function sweep(c, src, dest, log, gas) {
         preflightCommitment: 'processed',
         maxRetries: 3,
       }]);
-      log.bright(`ENVIADO ${fmt(net, 9)} SOL → tu wallet · intento ${intento}`);
+      log.bright(`ENVIADO ${fmt(net, 9)} SOL → tu wallet · intento ${intento} · modo ${modo}`);
       log.bright(`${c.exp}${hash}`);
       if (await confirmSol(c, hash)) {
         return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash };
@@ -394,11 +449,7 @@ export async function sweep(c, src, dest, log, gas) {
       throw new Error(`enviada sin confirmar · ${hash}`);
     } catch (e) {
       ultimo = e;
-      const m = String(e.message);
-      if (tam > 0 && /carry data|deserialize|InvalidArgument/i.test(m)) {
-        log.red(`cuenta con ${tam} bytes: la saca el programa dueño, no el transfer comun`);
-      }
-      log.red(`SOL intento ${intento}/3 · ${m.slice(0, 160)}`);
+      log.red(`SOL intento ${intento}/3 · ${String(e.message).slice(0, 160)}`);
       try {
         const r2 = await saldoReal(c, src.address);
         if (r2 !== null && r2 < lam) {
