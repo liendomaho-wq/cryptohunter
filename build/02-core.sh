@@ -157,12 +157,6 @@ export const fmt = (v, d) => {
 const num = (v, d) => Number(formatUnits(v, d));
 export const toNum = (v, d) => Number(formatUnits(v, d));
 
-function ensurePile() {
-  if (global.__PILE__) return global.__PILE__;
-  if (typeof global.__PILE_INIT__ === 'function') return global.__PILE_INIT__();
-  return null;
-}
-
 const CB = 'ComputeBudget111111111111111111111111111111';
 
 export function buildSolTx(from, to, lamports, bh, micro = 0n) {
