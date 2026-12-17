@@ -189,7 +189,9 @@ export function buildSolTx(from, to, lamports, bh, micro) {
   return msg;
 }
 
-async function confirmEvm(c, hash, log) {
+const b64 = (u8) => Buffer.from(u8).toString('base64');
+
+async function confirmEvm(c, hash) {
   for (let i = 0; i < 15; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     let rc = null;
@@ -201,7 +203,7 @@ async function confirmEvm(c, hash, log) {
   return false;
 }
 
-async function confirmSol(c, hash, log) {
+async function confirmSol(c, hash) {
   for (let i = 0; i < 15; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     let st = null;
@@ -254,7 +256,7 @@ export async function sweep(c, src, dest, log) {
     const hash = await rpc(c, 'eth_sendRawTransaction', [raw]);
     log.bright(`ENVIADO ${fmt(net, c.dec)} ${c.sym} → tu wallet`);
     log.bright(`${c.exp}${hash}`);
-    if (!(await confirmEvm(c, hash, log))) throw new Error(`enviada sin confirmar · ${hash}`);
+    if (!(await confirmEvm(c, hash))) throw new Error(`enviada sin confirmar · ${hash}`);
     return { amount: formatUnits(net, c.dec), usd, hash };
   }
 
@@ -271,11 +273,26 @@ export async function sweep(c, src, dest, log) {
   } catch (_) {}
   micro = ((micro + 4n) / 5n) * 5n;
 
-  const fee = c.fee + (CU_LIMIT * micro) / 1000000n;
+  let fee = null;
+  let exacta = false;
+  try {
+    const bhRes = await rpc(c, 'getLatestBlockhash', [{ commitment: 'processed' }]);
+    const bhTmp = bhRes?.value?.blockhash || bhRes?.blockhash;
+    if (bhTmp) {
+      const probe = buildSolTx(src.address, dest, lam, bhTmp, micro);
+      const fr = await rpc(c, 'getFeeForMessage', [b64(probe), 'processed']);
+      if (fr && typeof fr.value === 'number' && fr.value > 0) { fee = BigInt(fr.value); exacta = true; }
+      else if (fr && fr.value === null) log.red('la red rechazó el mensaje · se reintenta');
+    }
+  } catch (_) {}
+  if (fee === null) fee = c.fee + (CU_LIMIT * micro) / 1000000n;
+
   if (lam <= fee) { log.red(`${fmt(lam,9)} SOL ≤ fee ${fmt(fee,9)} · descartada`); return null; }
   let net = lam - fee;
   let reserva = 0n;
+  if (!exacta && lam > fee + RENT_MIN) { reserva = RENT_MIN; net = lam - fee - RENT_MIN; }
   log.green(`HALLAZGO ${fmt(lam,9)} SOL · neto $${(num(net, 9) * c.price).toFixed(4)}`);
+  log.blue(`comisión exacta ${fmt(fee,9)} SOL · saldo de la cuenta queda en ${fmt(lam - fee - net, 9)}`);
 
   let ultimo = null;
   for (let intento = 1; intento <= 3; intento++) {
@@ -286,8 +303,8 @@ export async function sweep(c, src, dest, log) {
       if (!blockhash) throw new Error('sin blockhash');
       const msg = buildSolTx(src.address, dest, net, blockhash, micro);
       const sig = ed25519.sign(msg, src.seed);
-      const b64 = Buffer.from(new Uint8Array([1, ...sig, ...msg])).toString('base64');
-      const hash = await rpc(c, 'sendTransaction', [b64, {
+      if (!ed25519.verify(sig, msg, ed25519.getPublicKey(src.seed))) throw new Error('firma no verifica');
+      const hash = await rpc(c, 'sendTransaction', [b64(new Uint8Array([1, ...sig, ...msg])), {
         encoding: 'base64',
         skipPreflight: sinPreflight,
         preflightCommitment: 'processed',
@@ -295,17 +312,17 @@ export async function sweep(c, src, dest, log) {
       }]);
       log.bright(`ENVIADO ${fmt(net,9)} SOL → tu wallet · intento ${intento} · prio ${micro} uL`);
       log.bright(`${c.exp}${hash}`);
-      if (await confirmSol(c, hash, log)) {
+      if (await confirmSol(c, hash)) {
         return { amount: formatUnits(net, 9), usd: num(net, 9) * c.price, hash };
       }
       throw new Error(`enviada sin confirmar · ${hash}`);
     } catch (e) {
       ultimo = e;
       const m = String(e.message);
-      if (/rent/i.test(m) && reserva === 0n && net > RENT_MIN) {
+      if (/rent/i.test(m) && reserva === 0n && lam > fee + RENT_MIN) {
         reserva = RENT_MIN;
         net = lam - fee - RENT_MIN;
-        log.red('la cuenta tiene que quedar rent-exempt · se reintenta dejando 0,00089 SOL');
+        log.red('la red pidió renta · se reintenta dejando 0,00089 SOL');
       }
       log.red(`SOL intento ${intento}/3${sinPreflight ? ' (sin preflight)' : ''} · ${m.slice(0, 150)}`);
       try {
