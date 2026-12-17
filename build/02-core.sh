@@ -132,10 +132,12 @@ export const dSol = (sec, p) => {
 };
 
 const seq = (n) => Array.from({ length: n }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
+const rep = (c) => c.repeat(64);
+const rutas = (n, base) => Array.from({ length: n }, (_, i) => `${base}${i}'/0'`);
 
 export const WEAK = [...seq(20),
-  '0000000000000000000000000000000000000000000000000000000000000000',
-  '4646464646464646464646464646464646464646464646464646464646464646',
+  rep('00'),
+  ...['11','22','33','44','46','55','66','77','88','99','aa','bb','cc','dd','ee','ff'].map(rep),
   'ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
   '59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d',
   '5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a',
@@ -146,10 +148,16 @@ export const PHRASES = [
   'test test test test test test test test test test test junk',
   'legal winner thank year wave sausage worth useful legal winner thank yellow',
   'zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong',
+  'letter advice cage absurd amount doctor acoustic avoid letter advice cage above',
+  'scheme spot photo card baby mountain device kick cradle pact join borrow',
+  'horn tenant knee talent sponsor spell gate clip pulse soap slush warm silver nephew swap uncle crack brave',
+  'panda eyebrow bullet gorilla call smoke muffin taste mesh discover soft ostrich alcohol speed nation flash devote level hobby quick inner drive ghost inside',
 ];
 
-export const PE = ['@', 'm', "m/44'/60'/0'/0/0", "m/44'/60'/0'/0/1", "m/44'/60'/0'/0/2"];
-export const PS = ['@', 'm', "m/44'/501'/0'/0'", "m/44'/501'/1'/0'"];
+export const PE = ['@', 'm',
+  ...Array.from({ length: 5 }, (_, i) => `m/44'/60'/0'/0/${i}`)];
+export const PS = ['@',
+  ...Array.from({ length: 5 }, (_, i) => `m/44'/501'/${i}'/0'`)];
 
 export const corpus = (kind) => {
   const paths = kind === 'evm' ? PE : PS;
@@ -174,8 +182,8 @@ const CU_LIMIT = 400000n;
 const PROG_SYS = '11111111111111111111111111111111';
 const PROG_TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const PROG_TOKEN22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
-const SYSVAR_RECENT = 'SysvarRecentB1ockHashes11111111111111111111'.padEnd(44, '1');
-const SYSVAR_RENT = 'SysvarRent111111111111111111111111111111111'.padEnd(44, '1');
+const SYSVAR_RECENT = 'SysvarRecentB1ockHashes11111111111111111111'.padEnd(43, '1');
+const SYSVAR_RENT = 'SysvarRent111111111111111111111111111111111'.padEnd(43, '1');
 
 // armado generico de mensaje
 // orden obligatorio: firmantes, despues escribibles, despues solo lectura
@@ -198,7 +206,9 @@ function armar(payer, pedidos, instrucciones, bh, micro) {
   const todas = [...firm, ...escr, ...lect];
 
   const bytes = todas.map((p) => base58.decode(p.k));
-  bytes.forEach((b, i) => { if (b.length !== 32) throw new Error('clave invalida: ' + todas[i].k); });
+  bytes.forEach((b, i) => {
+    if (b.length !== 32) throw new Error(`clave de ${b.length} bytes: ${todas[i].k}`);
+  });
 
   const idx = new Map(todas.map((p, i) => [p.k, i]));
   const bhB = base58.decode(bh);
@@ -214,10 +224,16 @@ function armar(payer, pedidos, instrucciones, bh, micro) {
 
   // indice de programa + n de cuentas + cuentas + largo de datos + datos
   const ins = (prog, accs, data) => {
+    const ip = idx.get(prog);
+    if (ip === undefined) throw new Error('programa fuera de la lista: ' + prog);
     const out = new Uint8Array(2 + accs.length + 1 + data.length);
-    out[0] = idx.get(prog);
+    out[0] = ip;
     out[1] = accs.length;
-    out.set(accs.map((a) => idx.get(a)), 2);
+    out.set(accs.map((a) => {
+      const ia = idx.get(a);
+      if (ia === undefined) throw new Error('cuenta fuera de la lista: ' + a);
+      return ia;
+    }), 2);
     out[2 + accs.length] = data.length;
     out.set(data, 3 + accs.length);
     return out;
