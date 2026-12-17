@@ -25,7 +25,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: JDK 17
         uses: actions/setup-java@v5
@@ -41,44 +40,15 @@ jobs:
         with:
           gradle-version: '8.6'
 
-      - name: Instalar dependencias
-        run: |
-          set -euo pipefail
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            npm install --no-audit --no-fund
-          fi
-
       - name: Generar proyecto
         run: bash setup.sh
 
-      - name: build/01-js.sh
-        run: bash build/01-js.sh
-
-      - name: build/02-core.sh
-        run: bash build/02-core.sh
-
-      - name: build/03-android.sh
-        run: bash build/03-android.sh
-
-      - name: build/04-gradle.sh
-        run: bash build/04-gradle.sh
-
-      - name: build/05-manifest.sh
-        run: bash build/05-manifest.sh
-
-      - name: build/06-assets.sh
-        run: bash build/06-assets.sh
-
-      - name: build/07-keystore.sh
-        run: bash build/07-keystore.sh
-
-      # ---- FIX 1: rutas de node_modules + buildSolTx ----
       - name: Aplicar parches de compatibilidad
         run: |
-          chmod +x build/08-patch.sh
-          bash build/08-patch.sh
+          bash fix.sh
+
+      - name: Instalar dependencias
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Verificar parches de codigo
         run: |
@@ -97,12 +67,12 @@ jobs:
           check eth_estimateGas   src/core.js
           check confirmEvm        src/core.js
           check confirmSol        src/core.js
-          check recuperarTodo     src/core.js
+          check recuperarTodo     App.js
           check "VERIFICANDO DESTINO" App.js
           check "ENVIADO A TU WALLET" App.js
 
           # ---- FIX 2: ReactAndroid resoluble ----
-          if [ -e android/node_modules/react-native/ReactAndroid/gradle.properties ]; then
+          if [ -e node_modules/react-native/ReactAndroid/gradle.properties ]; then
             echo "OK   ReactAndroid"
           else
             echo "FALTA ReactAndroid"
